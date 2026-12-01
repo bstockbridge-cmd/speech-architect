@@ -2,6 +2,7 @@ import express from "express";
 import path from "path";
 import { createServer as createViteServer } from "vite";
 import Groq, { toFile } from "groq-sdk";
+import { GoogleGenAI } from "@google/genai";
 import dotenv from "dotenv";
 
 dotenv.config();
@@ -24,7 +25,17 @@ const VISION_MODEL = "qwen/qwen3.8-27b";
 const STT_PRIMARY_MODEL = "whisper-large-v3-turbo";
 const STT_FALLBACK_MODEL = "whisper-large-v3";
 const TTS_MODEL = "canopylabs/orpheus-v1-english";
+const GEMINI_TTS_MODEL = "gemini-2.5-flash-preview-tts";
 const ORPHEUS_VOICES = ["troy", "autumn", "diana", "hannah", "austin", "daniel"] as const;
+
+const GEMINI_VOICE_MAP: Record<string, string> = {
+  troy: "Charon",
+  autumn: "Kore",
+  diana: "Aoede",
+  hannah: "Leda",
+  austin: "Puck",
+  daniel: "Orus",
+};
 
 const AGITATION_LEVELS = ["Low (Factual)", "Moderate", "High (Emotional)"] as const;
 const BENEFIT_CLARITIES = ["Implied", "Explicit", "Massive Return"] as const;
@@ -53,6 +64,16 @@ function isAiConfigured(): boolean {
 function getGroqClient(): Groq | null {
   if (!isAiConfigured()) return null;
   return new Groq({ apiKey: process.env.GROQ_API_KEY!.trim() });
+}
+
+function isGeminiConfigured(): boolean {
+  const key = process.env.GEMINI_API_KEY?.trim();
+  return Boolean(key && key !== "MY_GEMINI_API_KEY");
+}
+
+function getGeminiClient(): GoogleGenAI | null {
+  if (!isGeminiConfigured()) return null;
+  return new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY!.trim() });
 }
 
 function stripThinkTags(text: string): string {
@@ -488,23 +509,128 @@ function buildMergedWav(parts: Array<{ buf: Buffer; pauseAfterMs: number }>): Bu
   return Buffer.concat([header, dataHeader, ...pcmBuffers]);
 }
 
+// ---------- Gemini 2.5 Flash TTS Fallback (Single-Request Full Speech + PCM-to-WAV) ----------
+
+const GEMINI_TTS_CACHE_MAX = 50;
+const geminiTtsCache = new Map<string, Buffer>();
+
+function pcmToWavBuffer(pcmBuffer: Buffer, sampleRate = 24000): Buffer {
+  const numChannels = 1;
+  const bitsPerSample = 16;
+  const byteRate = (sampleRate * numChannels * bitsPerSample) / 8;
+  const blockAlign = (numChannels * bitsPerSample) / 8;
+  const dataSize = pcmBuffer.length;
+
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0, "ascii");
+  header.writeUInt32LE(36 + dataSize, 4);
+  header.write("WAVE", 8, "ascii");
+  header.write("fmt ", 12, "ascii");
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(numChannels, 22);
+  header.writeUInt32LE(sampleRate, 24);
+  header.writeUInt32LE(byteRate, 28);
+  header.writeUInt16LE(blockAlign, 32);
+  header.writeUInt16LE(bitsPerSample, 34);
+  header.write("data", 36, "ascii");
+  header.writeUInt32LE(dataSize, 40);
+
+  return Buffer.concat([header, pcmBuffer]);
+}
+
+async function synthesizeWithGeminiTts(
+  text: string,
+  voice: string
+): Promise<{ wav: Buffer; cacheHit: boolean }> {
+  const gemini = getGeminiClient();
+  if (!gemini) {
+    throw new Error("GEMINI_API_KEY is not configured for fallback TTS.");
+  }
+
+  const geminiVoice = GEMINI_VOICE_MAP[voice] || "Charon";
+  const spokenScript = text
+    .replace(/\[(PAUSE|BREATHE)\]/gi, " ... ")
+    .replace(/\[(EMPHASIS|SLOW DOWN|SMILE)\]/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const cacheKey = `${geminiVoice}::${spokenScript}`;
+  const cached = geminiTtsCache.get(cacheKey);
+  if (cached) {
+    geminiTtsCache.delete(cacheKey);
+    geminiTtsCache.set(cacheKey, cached);
+    return { wav: cached, cacheHit: true };
+  }
+
+  const response = await gemini.models.generateContent({
+    model: GEMINI_TTS_MODEL,
+    contents: [
+      {
+        role: "user",
+        parts: [
+          {
+            text: `Read the following speech aloud naturally as a confident, engaging speaker (treat "..." as a brief dramatic pause):\n\n${spokenScript}`,
+          },
+        ],
+      },
+    ],
+    config: {
+      responseModalities: ["AUDIO"],
+      speechConfig: {
+        voiceConfig: {
+          prebuiltVoiceConfig: {
+            voiceName: geminiVoice,
+          },
+        },
+      },
+    },
+  });
+
+  const parts = response.candidates?.[0]?.content?.parts || [];
+  const pcmChunks: Buffer[] = [];
+  let sampleRate = 24000;
+
+  for (const part of parts) {
+    if (part.inlineData?.data) {
+      const rateMatch = String(part.inlineData.mimeType || "").match(/rate=(\d+)/i);
+      if (rateMatch) sampleRate = Number(rateMatch[1]) || 24000;
+      pcmChunks.push(Buffer.from(part.inlineData.data, "base64"));
+    }
+  }
+
+  if (pcmChunks.length === 0) {
+    throw new Error("Gemini TTS returned no audio payload.");
+  }
+
+  const wav = pcmToWavBuffer(Buffer.concat(pcmChunks), sampleRate);
+  geminiTtsCache.set(cacheKey, wav);
+  if (geminiTtsCache.size > GEMINI_TTS_CACHE_MAX) {
+    const firstKey = geminiTtsCache.keys().next().value;
+    if (firstKey !== undefined) geminiTtsCache.delete(firstKey);
+  }
+  return { wav, cacheHit: false };
+}
+
 async function startServer() {
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
 
   app.use(express.json({ limit: "15mb" }));
 
-  // Health & available Groq model catalog
+  // Health & available Groq + Gemini model catalog
   app.get("/api/health", (_req, res) => {
     res.json({
       ok: true,
       aiConfigured: isAiConfigured(),
+      geminiTtsConfigured: isGeminiConfigured(),
       model: DEFAULT_TEXT_MODEL,
       models: {
         text: ALLOWED_TEXT_MODELS,
         vision: VISION_MODEL,
         stt: [STT_PRIMARY_MODEL, STT_FALLBACK_MODEL],
         tts: TTS_MODEL,
+        ttsFallback: GEMINI_TTS_MODEL,
         voices: ORPHEUS_VOICES,
       },
     });
@@ -1048,47 +1174,86 @@ Apply the requested change while keeping the speech natural to say aloud. Preser
     }
   });
 
-  // 8. Orpheus English Neural TTS (packed <= 195 chars + LRU cache + rate pacer + lossless WAV merge)
+  // 8. Hybrid Neural TTS: Groq Orpheus primary (packed + cached + paced) -> Gemini 2.5 Flash TTS automatic 1-call fallback
   app.post("/api/tts", async (req, res) => {
-    const groq = getGroqClient();
-    if (!groq) {
-      return res.status(503).json({
-        error: "GROQ_API_KEY is not configured on the server.",
-        fallbackToBrowser: true,
-      });
-    }
-
     try {
-      const { text, voice = "troy" } = req.body;
+      const { text, voice = "troy", provider = "auto" } = req.body;
       if (!text || typeof text !== "string" || !text.trim()) {
         return res.status(400).json({ error: "Missing text to speak" });
       }
 
       const safeVoice = ORPHEUS_VOICES.includes(voice) ? voice : "troy";
-      const segments = splitTextForOrpheus(text, 195).slice(0, 28); // Guard up to ~5400 chars per render
-      if (segments.length === 0) {
-        return res.status(400).json({ error: "No speakable text provided" });
+      const safeProvider: "auto" | "groq" | "gemini" =
+        provider === "groq" || provider === "gemini" ? provider : "auto";
+
+      if (safeProvider === "gemini") {
+        const { wav, cacheHit } = await synthesizeWithGeminiTts(text, safeVoice);
+        res.setHeader("Content-Type", "audio/wav");
+        res.setHeader("Content-Length", String(wav.length));
+        res.setHeader("X-TTS-Provider", "gemini-2.5-flash-tts");
+        res.setHeader("X-TTS-Chunks", "1");
+        res.setHeader("X-TTS-Cache-Hits", cacheHit ? "1" : "0");
+        return res.send(wav);
       }
 
-      const wavParts: Array<{ buf: Buffer; pauseAfterMs: number }> = [];
-      let cacheHits = 0;
+      const groq = getGroqClient();
+      if (groq) {
+        try {
+          const segments = splitTextForOrpheus(text, 195).slice(0, 28);
+          if (segments.length === 0) {
+            return res.status(400).json({ error: "No speakable text provided" });
+          }
 
-      for (const seg of segments) {
-        const { buf, cacheHit } = await synthesizeOrpheusChunkWithRetry(groq, safeVoice, seg.text);
-        if (cacheHit) cacheHits++;
-        wavParts.push({ buf, pauseAfterMs: seg.pauseAfterMs });
+          const wavParts: Array<{ buf: Buffer; pauseAfterMs: number }> = [];
+          let cacheHits = 0;
+
+          for (const seg of segments) {
+            const { buf, cacheHit } = await synthesizeOrpheusChunkWithRetry(groq, safeVoice, seg.text);
+            if (cacheHit) cacheHits++;
+            wavParts.push({ buf, pauseAfterMs: seg.pauseAfterMs });
+          }
+
+          const merged = buildMergedWav(wavParts);
+          res.setHeader("Content-Type", "audio/wav");
+          res.setHeader("Content-Length", String(merged.length));
+          res.setHeader("X-TTS-Provider", "groq-orpheus");
+          res.setHeader("X-TTS-Chunks", String(segments.length));
+          res.setHeader("X-TTS-Cache-Hits", String(cacheHits));
+          return res.send(merged);
+        } catch (groqErr: any) {
+          if (safeProvider === "auto" && isGeminiConfigured()) {
+            console.warn(
+              "Groq Orpheus unavailable/rate-limited; falling back to Gemini 2.5 Flash TTS:",
+              groqErr?.message
+            );
+            const { wav, cacheHit } = await synthesizeWithGeminiTts(text, safeVoice);
+            res.setHeader("Content-Type", "audio/wav");
+            res.setHeader("Content-Length", String(wav.length));
+            res.setHeader("X-TTS-Provider", "gemini-2.5-flash-tts");
+            res.setHeader("X-TTS-Chunks", "1");
+            res.setHeader("X-TTS-Cache-Hits", cacheHit ? "1" : "0");
+            return res.send(wav);
+          }
+          throw groqErr;
+        }
+      } else if (safeProvider === "auto" && isGeminiConfigured()) {
+        const { wav, cacheHit } = await synthesizeWithGeminiTts(text, safeVoice);
+        res.setHeader("Content-Type", "audio/wav");
+        res.setHeader("Content-Length", String(wav.length));
+        res.setHeader("X-TTS-Provider", "gemini-2.5-flash-tts");
+        res.setHeader("X-TTS-Chunks", "1");
+        res.setHeader("X-TTS-Cache-Hits", cacheHit ? "1" : "0");
+        return res.send(wav);
       }
 
-      const merged = buildMergedWav(wavParts);
-      res.setHeader("Content-Type", "audio/wav");
-      res.setHeader("Content-Length", String(merged.length));
-      res.setHeader("X-TTS-Chunks", String(segments.length));
-      res.setHeader("X-TTS-Cache-Hits", String(cacheHits));
-      res.send(merged);
+      return res.status(503).json({
+        error: "Neither GROQ_API_KEY nor GEMINI_API_KEY is configured for TTS.",
+        fallbackToBrowser: true,
+      });
     } catch (error: any) {
-      console.error("Orpheus TTS error:", error);
+      console.error("Hybrid TTS error:", error);
       const status = Number(error?.status || 500);
-      const message = error?.error?.message || error?.message || "Orpheus TTS unavailable";
+      const message = error?.error?.message || error?.message || "Neural TTS unavailable";
       return res.status(status >= 400 && status < 600 ? status : 500).json({
         error: message,
         retryAfterSec: typeof error?.retryAfterSec === "number" ? error.retryAfterSec : undefined,

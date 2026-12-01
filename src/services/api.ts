@@ -8,6 +8,7 @@ import {
   QaQuestion,
   SlideSuggestion,
   SpeechElement,
+  TtsProviderPref,
   VisionExtractResult,
 } from '../types/speech';
 
@@ -110,7 +111,8 @@ export async function analyzePitchTranscript(params: {
 export async function synthesizeSpeechAudio(params: {
   text: string;
   voice: OrpheusVoice;
-}): Promise<{ blob: Blob; totalChunks: number; cacheHits: number }> {
+  provider?: TtsProviderPref;
+}): Promise<{ blob: Blob; totalChunks: number; cacheHits: number; provider: string }> {
   const response = await fetch('/api/tts', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -132,8 +134,9 @@ export async function synthesizeSpeechAudio(params: {
 
   const totalChunks = Number(response.headers.get('X-TTS-Chunks') || 0);
   const cacheHits = Number(response.headers.get('X-TTS-Cache-Hits') || 0);
+  const provider = response.headers.get('X-TTS-Provider') || 'groq-orpheus';
   const blob = await response.blob();
-  return { blob, totalChunks, cacheHits };
+  return { blob, totalChunks, cacheHits, provider };
 }
 
 export async function transcribeAudioBlob(blob: Blob): Promise<{ text: string; modelUsed: string }> {

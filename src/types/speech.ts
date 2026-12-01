@@ -11,6 +11,7 @@ export type GroqTextModel =
   | 'openai/gpt-oss-20b';
 
 export type OrpheusVoice = 'troy' | 'autumn' | 'diana' | 'hannah' | 'austin' | 'daniel';
+export type TtsProviderPref = 'auto' | 'groq' | 'gemini';
 
 export const GROQ_TEXT_MODELS: Array<{
   id: GroqTextModel;
