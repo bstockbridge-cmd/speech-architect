@@ -144,23 +144,84 @@ function handleAiError(res: express.Response, error: any, fallbackMessage: strin
   return res.status(status >= 400 && status < 600 ? status : 500).json({ error: message });
 }
 
-// ---------- Orpheus TTS Chunking, Rate Pacer, LRU Cache & Lossless WAV Concatenation ----------
+// ---------- Orpheus TTS Chunking, Live-Header Rate Pacer, LRU Cache & Lossless WAV Concatenation ----------
 
-const ORPHEUS_MAX_RPM = Math.max(1, Number(process.env.GROQ_TTS_RPM) || 9);
-const ORPHEUS_MAX_TPM = Math.max(100, Number(process.env.GROQ_TTS_TPM) || 1100);
+const ORPHEUS_MAX_RPM = Math.max(1, Number(process.env.GROQ_TTS_RPM) || 8);
+const ORPHEUS_MAX_TPM = Math.max(100, Number(process.env.GROQ_TTS_TPM) || 1050);
 const ORPHEUS_WINDOW_MS = 61_000;
+const ORPHEUS_MAX_WAIT_MS = 22_000;
 const ORPHEUS_CACHE_MAX = 250;
 
 const orpheusCache = new Map<string, Buffer>();
 const orpheusWindow: Array<{ ts: number; tokens: number }> = [];
 let orpheusQueue: Promise<unknown> = Promise.resolve();
 
+let liveRemainingTokens: number | null = null;
+let liveRemainingRequests: number | null = null;
+let liveResetAtMs = 0;
+
+class OrpheusCooldownError extends Error {
+  status = 429;
+  retryAfterSec: number;
+  constructor(retryAfterSec: number) {
+    const mins = Math.floor(retryAfterSec / 60);
+    const secs = retryAfterSec % 60;
+    const waitLabel = mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
+    super(
+      `Groq Orpheus quota reached (ready again in ~${waitLabel}). Use Browser Draft Voice meanwhile, or upgrade your Groq plan for 50,000 TPM.`
+    );
+    this.retryAfterSec = retryAfterSec;
+  }
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function estimateOrpheusTokens(text: string): number {
-  return Math.ceil(text.length / 3.2) + 8;
+  // Orpheus conditioning overhead + text averages ~140-165 tokens per 195-char chunk
+  return Math.ceil(text.length * 0.72) + 25;
+}
+
+function parseGroqDurationMs(raw: string | null): number {
+  if (!raw) return 0;
+  const s = raw.trim().toLowerCase();
+  if (/^\d+(\.\d+)?$/.test(s)) return Math.round(Number(s) * 1000);
+
+  let totalMs = 0;
+  const minMatch = s.match(/(\d+(?:\.\d+)?)m(?!s)/);
+  const secMatch = s.match(/(\d+(?:\.\d+)?)s/);
+  const msMatch = s.match(/(\d+(?:\.\d+)?)ms/);
+  if (minMatch) totalMs += Number(minMatch[1]) * 60_000;
+  if (secMatch) totalMs += Number(secMatch[1]) * 1000;
+  if (msMatch) totalMs += Number(msMatch[1]);
+  return Math.round(totalMs);
+}
+
+function formatReadableWait(ms: number): string {
+  const totalSec = Math.max(1, Math.ceil(ms / 1000));
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  return m > 0 ? `${m}m ${s}s` : `${s}s`;
+}
+
+function updateLiveRateHeaders(headers: Headers | undefined) {
+  if (!headers) return;
+  const remTok = headers.get("x-ratelimit-remaining-tokens");
+  const remReq = headers.get("x-ratelimit-remaining-requests");
+  const resetTok = parseGroqDurationMs(headers.get("x-ratelimit-reset-tokens"));
+  const resetReq = parseGroqDurationMs(headers.get("x-ratelimit-reset-requests"));
+
+  if (remTok !== null && !Number.isNaN(Number(remTok))) {
+    liveRemainingTokens = Number(remTok);
+  }
+  if (remReq !== null && !Number.isNaN(Number(remReq))) {
+    liveRemainingRequests = Number(remReq);
+  }
+  const maxReset = Math.max(resetTok, resetReq);
+  if (maxReset > 0) {
+    liveResetAtMs = Date.now() + maxReset;
+  }
 }
 
 function enqueueOrpheus<T>(fn: () => Promise<T>): Promise<T> {
@@ -172,6 +233,28 @@ function enqueueOrpheus<T>(fn: () => Promise<T>): Promise<T> {
 async function waitForOrpheusBudget(tokensNeeded: number): Promise<void> {
   while (true) {
     const now = Date.now();
+
+    // Reset live header counters once the Groq reset window has elapsed
+    if (liveResetAtMs > 0 && now >= liveResetAtMs) {
+      liveRemainingTokens = null;
+      liveRemainingRequests = null;
+      liveResetAtMs = 0;
+    }
+
+    // Check Groq's own live remaining headers first so we never cross 100%
+    if (
+      liveResetAtMs > now &&
+      ((liveRemainingTokens !== null && liveRemainingTokens < tokensNeeded) ||
+        (liveRemainingRequests !== null && liveRemainingRequests <= 0))
+    ) {
+      const waitMs = liveResetAtMs - now + 250;
+      if (waitMs > ORPHEUS_MAX_WAIT_MS) {
+        throw new OrpheusCooldownError(Math.ceil(waitMs / 1000));
+      }
+      await sleep(waitMs);
+      continue;
+    }
+
     while (orpheusWindow.length > 0 && now - orpheusWindow[0].ts >= ORPHEUS_WINDOW_MS) {
       orpheusWindow.shift();
     }
@@ -186,6 +269,9 @@ async function waitForOrpheusBudget(tokensNeeded: number): Promise<void> {
 
     const oldestTs = orpheusWindow[0]?.ts ?? now;
     const waitMs = Math.max(250, oldestTs + ORPHEUS_WINDOW_MS - now + 150);
+    if (waitMs > ORPHEUS_MAX_WAIT_MS) {
+      throw new OrpheusCooldownError(Math.ceil(waitMs / 1000));
+    }
     await sleep(waitMs);
   }
 }
@@ -212,7 +298,7 @@ async function synthesizeOrpheusChunkWithRetry(
     }
 
     const tokensNeeded = estimateOrpheusTokens(text);
-    const fallbackDelays = [2500, 6000, 12000];
+    const fallbackDelays = [3000, 8000];
 
     for (let attempt = 0; attempt <= fallbackDelays.length; attempt++) {
       await waitForOrpheusBudget(tokensNeeded);
@@ -223,6 +309,7 @@ async function synthesizeOrpheusChunkWithRetry(
           input: text,
           response_format: "wav",
         });
+        updateLiveRateHeaders(audioRes.headers);
         const buf = Buffer.from(await audioRes.arrayBuffer());
         orpheusCache.set(cacheKey, buf);
         if (orpheusCache.size > ORPHEUS_CACHE_MAX) {
@@ -232,13 +319,17 @@ async function synthesizeOrpheusChunkWithRetry(
         return { buf, cacheHit: false };
       } catch (err: any) {
         const status = Number(err?.status || 0);
-        if (status === 429 && attempt < fallbackDelays.length) {
-          const retryAfterHeader = err?.headers?.get?.("retry-after");
-          const headerMs = retryAfterHeader ? Number(retryAfterHeader) * 1000 : NaN;
-          const waitMs = Number.isFinite(headerMs) && headerMs > 0
-            ? headerMs + 300
-            : fallbackDelays[attempt];
-          console.warn(`Orpheus 429 on chunk; waiting ${waitMs}ms before retry ${attempt + 1}`);
+        if (status === 429) {
+          const retryMs = parseGroqDurationMs(err?.headers?.get?.("retry-after"));
+          const waitMs = retryMs > 0 ? retryMs + 300 : fallbackDelays[attempt] ?? 30_000;
+
+          if (waitMs > ORPHEUS_MAX_WAIT_MS || attempt >= fallbackDelays.length) {
+            liveResetAtMs = Date.now() + waitMs;
+            liveRemainingTokens = 0;
+            throw new OrpheusCooldownError(Math.ceil(waitMs / 1000));
+          }
+
+          console.warn(`Orpheus 429 on chunk; waiting ${formatReadableWait(waitMs)} before retry ${attempt + 1}`);
           await sleep(waitMs);
           continue;
         }
@@ -246,7 +337,7 @@ async function synthesizeOrpheusChunkWithRetry(
       }
     }
 
-    throw new Error("Orpheus TTS rate limit retries exhausted");
+    throw new OrpheusCooldownError(60);
   });
 }
 
@@ -1000,6 +1091,7 @@ Apply the requested change while keeping the speech natural to say aloud. Preser
       const message = error?.error?.message || error?.message || "Orpheus TTS unavailable";
       return res.status(status >= 400 && status < 600 ? status : 500).json({
         error: message,
+        retryAfterSec: typeof error?.retryAfterSec === "number" ? error.retryAfterSec : undefined,
         fallbackToBrowser: true,
       });
     }

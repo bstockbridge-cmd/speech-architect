@@ -145,6 +145,7 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
   const [scriptQuickFill, setScriptQuickFill] = useState<{ tag: string; value: string } | null>(null);
 
   const [isAuditioningVoice, setIsAuditioningVoice] = useState(false);
+  const [ttsNotice, setTtsNotice] = useState<string | null>(null);
 
   const supportsSpeechSynthesis = typeof window !== 'undefined' && 'speechSynthesis' in window;
 
@@ -165,6 +166,7 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
       return null;
     });
     setSynthesizedForScript(null);
+    setTtsNotice(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id]);
 
@@ -301,6 +303,7 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
       setIsSynthesizing(true);
     }
     setErrorMsg('');
+    setTtsNotice(null);
 
     try {
       const { blob, totalChunks, cacheHits } = await synthesizeSpeechAudio({
@@ -324,7 +327,11 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
       }
     } catch (err: any) {
       const msg = err?.message || 'Orpheus Studio Audio unavailable.';
-      if (err?.fallbackToBrowser) {
+      if (err?.retryAfterSec) {
+        setTtsNotice(msg);
+        onNotify('info', msg);
+      } else if (err?.fallbackToBrowser) {
+        setTtsNotice(msg);
         onNotify('info', `${msg} — use Browser Draft Voice instead.`);
       } else {
         onNotify('error', msg);
@@ -590,6 +597,19 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
             )}
           </div>
         </div>
+
+        {ttsNotice && (
+          <div className="p-3 bg-amber-500/10 border border-amber-400/30 rounded-xl text-xs text-amber-200 flex items-center justify-between gap-3">
+            <span>{ttsNotice}</span>
+            <button
+              type="button"
+              onClick={() => setTtsNotice(null)}
+              className="text-amber-400 hover:text-amber-200 font-semibold shrink-0 cursor-pointer"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
       </div>
 
       {errorMsg && (

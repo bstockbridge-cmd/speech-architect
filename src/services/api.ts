@@ -121,8 +121,12 @@ export async function synthesizeSpeechAudio(params: {
     const errData = await response.json().catch(() => ({}));
     const err = new Error(errData?.error || `TTS failed (${response.status})`) as Error & {
       fallbackToBrowser?: boolean;
+      retryAfterSec?: number;
     };
     err.fallbackToBrowser = Boolean(errData?.fallbackToBrowser);
+    if (typeof errData?.retryAfterSec === 'number') {
+      err.retryAfterSec = errData.retryAfterSec;
+    }
     throw err;
   }
 
