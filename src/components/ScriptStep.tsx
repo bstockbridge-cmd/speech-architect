@@ -27,11 +27,14 @@ import {
   stripDeliveryCues,
 } from '../utils/speechMetrics';
 import {
+  GEMINI_VOICES,
+  GeminiVoice,
   GroqTextModel,
   ORPHEUS_VOICES,
   OrpheusVoice,
   SpeechProject,
   TtsProviderPref,
+  TtsVoice,
 } from '../types/speech';
 
 interface ScriptStepProps {
@@ -135,6 +138,7 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
 
   // Neural TTS Studio (Orpheus primary + Gemini 3.8 Flash TTS fallback)
   const [orpheusVoice, setOrpheusVoice] = useState<OrpheusVoice>('troy');
+  const [geminiVoice, setGeminiVoice] = useState<GeminiVoice>('Charon');
   const [ttsProvider, setTtsProvider] = useState<TtsProviderPref>('auto');
   const [lastAudioProvider, setLastAudioProvider] = useState<string | null>(null);
   const [isSynthesizing, setIsSynthesizing] = useState(false);
@@ -310,9 +314,10 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
     setTtsNotice(null);
 
     try {
+      const activeVoice: TtsVoice = ttsProvider === 'gemini' ? geminiVoice : orpheusVoice;
       const { blob, totalChunks, cacheHits, provider } = await synthesizeSpeechAudio({
         text: targetText,
-        voice: orpheusVoice,
+        voice: activeVoice,
         provider: ttsProvider,
         audition: auditionOnly,
       });
@@ -323,6 +328,12 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
       setSynthesizedForScript(auditionOnly ? null : project.script);
 
       const usedGemini = provider.includes('gemini');
+      const selectedOrpheus = ORPHEUS_VOICES.find((v) => v.id === orpheusVoice);
+      const spokenVoiceName = usedGemini
+        ? ttsProvider === 'gemini'
+          ? geminiVoice
+          : selectedOrpheus?.geminiPair || 'Charon'
+        : selectedOrpheus?.label || orpheusVoice;
       const geminiLabel = provider.includes('lite')
         ? 'Gemini 3.8 Lite TTS'
         : provider.includes('3.8')
@@ -331,21 +342,21 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
 
       if (usedGemini && ttsProvider === 'auto') {
         setTtsNotice(
-          `Groq Orpheus was cooling down — automatically rendered in 1 call with ${geminiLabel}!`
+          `Groq Orpheus was cooling down — automatically rendered in 1 call with ${geminiLabel} (${spokenVoiceName})!`
         );
       }
 
       if (auditionOnly) {
         onNotify(
           'success',
-          `Auditioned "${orpheusVoice}" via ${usedGemini ? geminiLabel : 'Groq Orpheus'}!`
+          `Auditioned "${spokenVoiceName}" via ${usedGemini ? geminiLabel : 'Groq Orpheus'}!`
         );
       } else if (usedGemini) {
         onNotify(
           'success',
           cacheHits > 0
-            ? `${geminiLabel} ready (reused from cache)!`
-            : `Generated full speech in 1 call with ${geminiLabel}!`
+            ? `${geminiLabel} (${spokenVoiceName}) ready (reused from cache)!`
+            : `Generated full speech (${spokenVoiceName}) in 1 call with ${geminiLabel}!`
         );
       } else if (cacheHits > 0 && totalChunks > 0) {
         onNotify(
@@ -353,7 +364,7 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
           `Orpheus audio ready (${cacheHits}/${totalChunks} chunks reused from cache)!`
         );
       } else {
-        onNotify('success', `Generated Orpheus neural audio (${orpheusVoice})!`);
+        onNotify('success', `Generated Orpheus neural audio (${spokenVoiceName})!`);
       }
     } catch (err: any) {
       const msg = err?.message || 'Orpheus Studio Audio unavailable.';
@@ -395,7 +406,7 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
               Step 3: Full Script Studio
             </h1>
             <p className="text-xs text-zinc-400 mt-1">
-              Turn your {project.elements.length} outline block{project.elements.length === 1 ? '' : 's'} into a natural spoken script, then listen with Orpheus Neural Voice.
+              Turn your {project.elements.length} outline block{project.elements.length === 1 ? '' : 's'} into a natural spoken script, then listen with Studio Neural Voice (Groq Orpheus + Gemini 3.8 TTS).
             </p>
           </div>
 
@@ -514,17 +525,6 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
               Studio Voice:
             </span>
             <select
-              value={orpheusVoice}
-              onChange={(e) => setOrpheusVoice(e.target.value as OrpheusVoice)}
-              className="bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-1.5 text-xs text-zinc-200 focus:outline-none"
-            >
-              {ORPHEUS_VOICES.map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.label} — {v.style}
-                </option>
-              ))}
-            </select>
-            <select
               value={ttsProvider}
               onChange={(e) => setTtsProvider(e.target.value as TtsProviderPref)}
               className="bg-zinc-950 border border-zinc-800 rounded-xl px-2.5 py-1.5 text-xs text-zinc-300 focus:outline-none"
@@ -535,6 +535,41 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
               <option value="gemini">Gemini 3.8 TTS (1-call)</option>
               <option value="groq">Groq Orpheus Only</option>
             </select>
+            {ttsProvider === 'gemini' ? (
+              <select
+                value={geminiVoice}
+                onChange={(e) => setGeminiVoice(e.target.value as GeminiVoice)}
+                className="bg-zinc-950 border border-sky-400/35 rounded-xl px-3 py-1.5 text-xs text-zinc-200 focus:outline-none"
+                aria-label="Gemini 3.8 speaker voice"
+                title="Gemini 3.8 prebuilt studio speaker"
+              >
+                {GEMINI_VOICES.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.label} — {v.style}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <select
+                value={orpheusVoice}
+                onChange={(e) => setOrpheusVoice(e.target.value as OrpheusVoice)}
+                className="bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-1.5 text-xs text-zinc-200 focus:outline-none"
+                aria-label="Speaker voice"
+                title={
+                  ttsProvider === 'auto'
+                    ? 'Groq Orpheus speaker (with automatic paired Gemini 3.8 voice if Groq cools down)'
+                    : 'Groq Orpheus neural speaker'
+                }
+              >
+                {ORPHEUS_VOICES.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {ttsProvider === 'auto'
+                      ? `${v.label} / ${v.geminiPair} — ${v.style}`
+                      : `${v.label} — ${v.style}`}
+                  </option>
+                ))}
+              </select>
+            )}
             <button
               type="button"
               onClick={() => handleGenerateStudioAudio(true)}
@@ -605,7 +640,7 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
                 />
                 <div
                   className="flex items-center bg-zinc-950 border border-zinc-800 rounded-lg p-0.5 text-[11px]"
-                  title="Orpheus audio playback speed"
+                  title="Studio audio playback speed"
                 >
                   {[0.85, 1.0, 1.15].map((rate) => (
                     <button
@@ -624,7 +659,7 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
                 </div>
                 <a
                   href={studioAudioUrl}
-                  download={`${(project.title || 'speech').toLowerCase().replace(/[^a-z0-9]+/g, '-')}-orpheus.wav`}
+                  download={`${(project.title || 'speech').toLowerCase().replace(/[^a-z0-9]+/g, '-')}-${lastAudioProvider?.includes('gemini') ? 'gemini' : 'orpheus'}.wav`}
                   className="px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-amber-400/40 text-xs text-zinc-200 flex items-center gap-1"
                 >
                   <Download className="w-3.5 h-3.5 text-amber-400" />

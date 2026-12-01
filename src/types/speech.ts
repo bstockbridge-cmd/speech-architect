@@ -11,6 +11,16 @@ export type GroqTextModel =
   | 'openai/gpt-oss-20b';
 
 export type OrpheusVoice = 'troy' | 'autumn' | 'diana' | 'hannah' | 'austin' | 'daniel';
+export type GeminiVoice =
+  | 'Charon'
+  | 'Kore'
+  | 'Aoede'
+  | 'Leda'
+  | 'Puck'
+  | 'Orus'
+  | 'Fenrir'
+  | 'Zephyr';
+export type TtsVoice = OrpheusVoice | GeminiVoice;
 export type TtsProviderPref = 'auto' | 'groq' | 'gemini';
 
 export const GROQ_TEXT_MODELS: Array<{
@@ -43,13 +53,29 @@ export const ORPHEUS_VOICES: Array<{
   id: OrpheusVoice;
   label: string;
   style: string;
+  geminiPair: GeminiVoice;
 }> = [
-  { id: 'troy', label: 'Troy', style: 'Warm & confident' },
-  { id: 'autumn', label: 'Autumn', style: 'Clear & expressive' },
-  { id: 'diana', label: 'Diana', style: 'Poised & engaging' },
-  { id: 'hannah', label: 'Hannah', style: 'Friendly & natural' },
-  { id: 'austin', label: 'Austin', style: 'Conversational' },
-  { id: 'daniel', label: 'Daniel', style: 'Authoritative' },
+  { id: 'troy', label: 'Troy', style: 'Warm & confident', geminiPair: 'Charon' },
+  { id: 'autumn', label: 'Autumn', style: 'Clear & expressive', geminiPair: 'Kore' },
+  { id: 'diana', label: 'Diana', style: 'Poised & engaging', geminiPair: 'Aoede' },
+  { id: 'hannah', label: 'Hannah', style: 'Friendly & natural', geminiPair: 'Leda' },
+  { id: 'austin', label: 'Austin', style: 'Conversational', geminiPair: 'Puck' },
+  { id: 'daniel', label: 'Daniel', style: 'Authoritative', geminiPair: 'Orus' },
+];
+
+export const GEMINI_VOICES: Array<{
+  id: GeminiVoice;
+  label: string;
+  style: string;
+}> = [
+  { id: 'Charon', label: 'Charon', style: 'Informative & warm' },
+  { id: 'Kore', label: 'Kore', style: 'Firm & expressive' },
+  { id: 'Aoede', label: 'Aoede', style: 'Breezy & poised' },
+  { id: 'Leda', label: 'Leda', style: 'Youthful & natural' },
+  { id: 'Puck', label: 'Puck', style: 'Upbeat & conversational' },
+  { id: 'Orus', label: 'Orus', style: 'Authoritative & deep' },
+  { id: 'Fenrir', label: 'Fenrir', style: 'Bold & energetic' },
+  { id: 'Zephyr', label: 'Zephyr', style: 'Bright & clear' },
 ];
 
 export interface FrameworkStep {

@@ -1,7 +1,6 @@
 import {
   FrameworkStep,
   GroqTextModel,
-  OrpheusVoice,
   PersuasionResponse,
   PitchAnalysisResult,
   QaEvaluation,
@@ -9,6 +8,7 @@ import {
   SlideSuggestion,
   SpeechElement,
   TtsProviderPref,
+  TtsVoice,
   VisionExtractResult,
 } from '../types/speech';
 
@@ -110,7 +110,7 @@ export async function analyzePitchTranscript(params: {
 
 export async function synthesizeSpeechAudio(params: {
   text: string;
-  voice: OrpheusVoice;
+  voice: TtsVoice;
   provider?: TtsProviderPref;
   audition?: boolean;
 }): Promise<{ blob: Blob; totalChunks: number; cacheHits: number; provider: string }> {

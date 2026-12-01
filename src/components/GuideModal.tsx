@@ -24,9 +24,9 @@ export const GuideModal: React.FC<GuideModalProps> = ({ open, onClose }) => {
     },
     {
       num: '3',
-      title: 'Generate & Listen with Orpheus Voice',
+      title: 'Generate & Listen with Studio Neural Voice',
       icon: FileText,
-      desc: 'Weave your outline into a flowing spoken script sized to your minute goal, listen with Orpheus Neural Voice (.wav download), and polish [PAUSE] and [EMPHASIS] cues.',
+      desc: 'Weave your outline into a flowing spoken script sized to your minute goal, listen with Studio Neural Voice — Groq Orpheus & Gemini 3.8 TTS (.wav download), and polish [PAUSE] and [EMPHASIS] cues.',
     },
     {
       num: '4',

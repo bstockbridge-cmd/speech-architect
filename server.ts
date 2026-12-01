@@ -31,6 +31,16 @@ const GEMINI_TTS_MODELS = [
   "gemini-2.5-flash-preview-tts",
 ] as const;
 const ORPHEUS_VOICES = ["troy", "autumn", "diana", "hannah", "austin", "daniel"] as const;
+const GEMINI_VOICES = [
+  "Charon",
+  "Kore",
+  "Aoede",
+  "Leda",
+  "Puck",
+  "Orus",
+  "Fenrir",
+  "Zephyr",
+] as const;
 
 const GEMINI_VOICE_MAP: Record<string, string> = {
   troy: "Charon",
@@ -40,6 +50,13 @@ const GEMINI_VOICE_MAP: Record<string, string> = {
   austin: "Puck",
   daniel: "Orus",
 };
+
+function resolveGeminiVoice(voice: unknown): string {
+  const raw = String(voice || "").trim();
+  const direct = GEMINI_VOICES.find((v) => v.toLowerCase() === raw.toLowerCase());
+  if (direct) return direct;
+  return GEMINI_VOICE_MAP[raw.toLowerCase()] || "Charon";
+}
 
 const AGITATION_LEVELS = ["Low (Factual)", "Moderate", "High (Emotional)"] as const;
 const BENEFIT_CLARITIES = ["Implied", "Explicit", "Massive Return"] as const;
@@ -553,7 +570,7 @@ async function synthesizeWithGeminiTts(
     throw new Error("GEMINI_API_KEY is not configured for fallback TTS.");
   }
 
-  const geminiVoice = GEMINI_VOICE_MAP[voice] || "Charon";
+  const geminiVoice = resolveGeminiVoice(voice);
   // Map Speech Architect cues to Gemini 3.8 native square-bracket delivery tags
   const spokenScript = text
     .replace(/\[(PAUSE|BREATHE)\]/gi, " [short pause] ")
@@ -663,6 +680,7 @@ async function startServer() {
         tts: TTS_MODEL,
         ttsFallback: GEMINI_TTS_MODELS,
         voices: ORPHEUS_VOICES,
+        geminiVoices: GEMINI_VOICES,
       },
     });
   });
@@ -1213,13 +1231,14 @@ Apply the requested change while keeping the speech natural to say aloud. Preser
         return res.status(400).json({ error: "Missing text to speak" });
       }
 
-      const safeVoice = ORPHEUS_VOICES.includes(voice) ? voice : "troy";
+      const safeOrpheusVoice = ORPHEUS_VOICES.includes(voice) ? voice : "troy";
+      const safeGeminiVoice = resolveGeminiVoice(voice);
       const safeProvider: "auto" | "groq" | "gemini" =
         provider === "groq" || provider === "gemini" ? provider : "auto";
       const isAudition = Boolean(audition);
 
       const sendGeminiAudio = async () => {
-        const { wav, cacheHit, modelUsed } = await synthesizeWithGeminiTts(text, safeVoice, isAudition);
+        const { wav, cacheHit, modelUsed } = await synthesizeWithGeminiTts(text, safeGeminiVoice, isAudition);
         res.setHeader("Content-Type", "audio/wav");
         res.setHeader("Content-Length", String(wav.length));
         res.setHeader("X-TTS-Provider", modelUsed);
@@ -1254,7 +1273,7 @@ Apply the requested change while keeping the speech natural to say aloud. Preser
           let cacheHits = 0;
 
           for (const seg of segments) {
-            const { buf, cacheHit } = await synthesizeOrpheusChunkWithRetry(groq, safeVoice, seg.text);
+            const { buf, cacheHit } = await synthesizeOrpheusChunkWithRetry(groq, safeOrpheusVoice, seg.text);
             if (cacheHit) cacheHits++;
             wavParts.push({ buf, pauseAfterMs: seg.pauseAfterMs });
           }
