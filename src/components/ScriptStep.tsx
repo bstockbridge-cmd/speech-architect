@@ -22,6 +22,7 @@ import { copyTextToClipboard } from '../utils/clipboard';
 import {
   countWords,
   estimateDurationSeconds,
+  extractDataPlaceholders,
   formatDuration,
   stripDeliveryCues,
 } from '../utils/speechMetrics';
@@ -50,8 +51,11 @@ const REFINE_PRESETS = [
 ];
 
 export function renderTextWithCues(text: string): React.ReactNode {
-  const parts = text.split(/(\[(?:PAUSE|EMPHASIS|SLOW DOWN|BREATHE|SMILE)\])/gi);
+  const parts = text.split(/(\[[^\]]+\])/g);
   return parts.map((part, idx) => {
+    if (!part.startsWith('[') || !part.endsWith(']')) {
+      return <React.Fragment key={idx}>{part}</React.Fragment>;
+    }
     const upper = part.toUpperCase();
     if (upper === '[PAUSE]' || upper === '[BREATHE]') {
       return (
@@ -83,7 +87,15 @@ export function renderTextWithCues(text: string): React.ReactNode {
         </span>
       );
     }
-    return <React.Fragment key={idx}>{part}</React.Fragment>;
+    return (
+      <span
+        key={idx}
+        className="inline-block mx-1 px-2 py-0.5 rounded-md bg-rose-500/15 border border-dashed border-rose-400/50 text-rose-300 text-xs font-semibold align-middle"
+        title="Replace this placeholder with your real fact or number"
+      >
+        {part}
+      </span>
+    );
   });
 }
 
@@ -484,6 +496,20 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
       )}
 
       {/* Script Editor / Cue Reader */}
+      {(() => {
+        const scriptPlaceholders = extractDataPlaceholders(project.script);
+        if (scriptPlaceholders.length === 0) return null;
+        return (
+          <div className="p-3.5 bg-rose-500/10 border border-rose-500/30 rounded-xl text-xs text-rose-200 flex items-start gap-2.5">
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <div>
+              <strong className="text-rose-300">Unfilled data placeholders:</strong>{' '}
+              Replace {scriptPlaceholders.join(', ')} with your verified numbers or sources before rehearsing.
+            </div>
+          </div>
+        );
+      })()}
+
       <div className="bg-zinc-900/50 border border-zinc-800/80 rounded-2xl p-5 sm:p-6 shadow-lg">
         {isGenerating || isRefining ? (
           <div className="min-h-[340px] flex flex-col items-center justify-center bg-zinc-950 border border-zinc-800 rounded-xl p-8">

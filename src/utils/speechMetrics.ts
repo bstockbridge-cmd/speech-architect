@@ -16,6 +16,28 @@ export function stripDeliveryCues(text: string): string {
   return text.replace(/\[(PAUSE|EMPHASIS|SLOW DOWN|BREATHE|SMILE)\]/gi, ' ').replace(/\s+/g, ' ').trim();
 }
 
+const DELIVERY_CUE_SET = new Set(['PAUSE', 'EMPHASIS', 'SLOW DOWN', 'BREATHE', 'SMILE']);
+
+/**
+ * Extracts bracketed data placeholders such as `[insert annual cost]` while ignoring delivery cues.
+ */
+export function extractDataPlaceholders(text: string): string[] {
+  if (!text) return [];
+  const matches = text.match(/\[[^\]]+\]/g) || [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+
+  for (const tag of matches) {
+    const inner = tag.slice(1, -1).trim();
+    if (!inner || DELIVERY_CUE_SET.has(inner.toUpperCase())) continue;
+    if (!seen.has(tag)) {
+      seen.add(tag);
+      result.push(tag);
+    }
+  }
+  return result;
+}
+
 export function countWords(text: string): number {
   const clean = stripDeliveryCues(text);
   if (!clean) return 0;

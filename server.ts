@@ -29,6 +29,22 @@ const ORPHEUS_VOICES = ["troy", "autumn", "diana", "hannah", "austin", "daniel"]
 const AGITATION_LEVELS = ["Low (Factual)", "Moderate", "High (Emotional)"] as const;
 const BENEFIT_CLARITIES = ["Implied", "Explicit", "Massive Return"] as const;
 
+const NO_FABRICATED_STATS_RULE = `CRITICAL ACCURACY RULE: Never invent, guess, or fabricate statistics, dollar figures, percentages, timelines, or study citations that the user did not explicitly provide. Whenever a specific number, cost, metric, or proof point would make a line stronger, write a clear bracketed placeholder like [insert annual cost], [insert % improvement], or [insert timeframe] instead of making up a number.`;
+
+function normalizeAgitationLevel(raw: unknown): (typeof AGITATION_LEVELS)[number] {
+  const s = String(raw || "").toLowerCase();
+  if (s.includes("low") || s.includes("factual")) return "Low (Factual)";
+  if (s.includes("high") || s.includes("emotion") || s.includes("urgent")) return "High (Emotional)";
+  return "Moderate";
+}
+
+function normalizeBenefitClarity(raw: unknown): (typeof BENEFIT_CLARITIES)[number] {
+  const s = String(raw || "").toLowerCase();
+  if (s.includes("impl") || s.includes("subtl")) return "Implied";
+  if (s.includes("mass") || s.includes("bold") || s.includes("big") || s.includes("return")) return "Massive Return";
+  return "Explicit";
+}
+
 function isAiConfigured(): boolean {
   const key = process.env.GROQ_API_KEY?.trim();
   return Boolean(key && key !== "MY_GROQ_API_KEY");
@@ -366,6 +382,8 @@ For each step, write:
 - "agitationLevel": one of "Low (Factual)", "Moderate", "High (Emotional)"
 - "benefitClarity": one of "Implied", "Explicit", "Massive Return"
 
+${NO_FABRICATED_STATS_RULE}
+
 Also suggest a concise, engaging speech "title" (3-7 words).
 
 Return ONLY a raw JSON object with keys "title" and "elements". No markdown blocks or extra text.`;
@@ -500,9 +518,18 @@ Context:
 ${contextLines}
 Student's rough draft: "${originalDraft}"
 
-Provide rewrites covering ALL 9 combinations of:
-- Pain Agitation Levels: "Low (Factual)", "Moderate", "High (Emotional)"
-- Benefit Clarity Levels: "Implied", "Explicit", "Massive Return"
+Provide 9 genuinely distinct rewrites covering ALL 9 combinations of:
+- Pain Agitation Levels:
+  * "Low (Factual)": calm, objective, matter-of-fact framing
+  * "Moderate": relatable everyday frustration with clear stakes
+  * "High (Emotional)": urgent, vivid, high-stakes human impact
+- Benefit Clarity Levels:
+  * "Implied": subtle, conversational takeaway
+  * "Explicit": clear, direct practical outcome
+  * "Massive Return": bold, unmistakable transformation or guarantee
+
+Each combination MUST sound noticeably different from the others in emotional intensity and payoff clarity.
+${NO_FABRICATED_STATS_RULE}
 
 Return a raw JSON object with:
 1. "coachingTip": one short, encouraging sentence explaining how to make this section land with the audience.
@@ -541,8 +568,8 @@ Output ONLY raw JSON. No markdown formatting or extra text.`;
       options = options.map((opt) => ({
         persuasiveAlternative: String(opt?.persuasiveAlternative || ""),
         boldPromise: String(opt?.boldPromise || ""),
-        agitationLevel: AGITATION_LEVELS.includes(opt?.agitationLevel) ? opt.agitationLevel : "Moderate",
-        benefitClarity: BENEFIT_CLARITIES.includes(opt?.benefitClarity) ? opt.benefitClarity : "Explicit",
+        agitationLevel: normalizeAgitationLevel(opt?.agitationLevel),
+        benefitClarity: normalizeBenefitClarity(opt?.benefitClarity),
       }));
 
       res.json({ options, coachingTip });
@@ -716,6 +743,7 @@ Requirements:
 - Weave the elements together seamlessly with natural spoken transitions.
 - Use short, punchy sentences mixed with rhythmic pauses so it is easy for a student to deliver aloud.
 ${cuesInstruction}
+- ${NO_FABRICATED_STATS_RULE} (Preserve any [insert ...] placeholders from the outline so the speaker fills in real numbers.)
 - Output ONLY the spoken script paragraphs. Do NOT include a title header, stage directions other than the requested cues, or markdown code fences.`,
           },
         ],
@@ -771,7 +799,7 @@ ${script}
 
 Requested Change: "${instruction}"
 
-Apply the requested change while keeping the speech natural to say aloud. Preserve existing [PAUSE] / [EMPHASIS] / [SLOW DOWN] cues unless asked to add or remove them. Output ONLY the revised script text without code fences or commentary.`,
+Apply the requested change while keeping the speech natural to say aloud. Preserve existing [PAUSE] / [EMPHASIS] / [SLOW DOWN] cues (unless asked to change them) and keep any [insert ...] placeholders intact. ${NO_FABRICATED_STATS_RULE} Output ONLY the revised script text without code fences or commentary.`,
           },
         ],
         temperature: 0.65,
@@ -954,7 +982,7 @@ Return ONLY a raw JSON object with keys:
 - "score": integer 1-10 for clarity, confidence, and directness
 - "strengths": 1-2 sentences on what worked well
 - "improvement": 1-2 sentences on how to make the answer sharper or more persuasive
-- "modelAnswer": a crisp, natural 2-3 sentence 20-second sample answer they could say aloud.`;
+- "modelAnswer": a crisp, natural 2-3 sentence 20-second sample answer they could say aloud. (${NO_FABRICATED_STATS_RULE})`;
 
         const { content } = await runChatCompletion({
           groq,
@@ -1011,7 +1039,9 @@ Return ONLY a raw JSON object with key "slides": an array of 5-7 slide objects, 
 - "section": speech section label
 - "headline": punchy 3-8 word slide headline (a takeaway, not a generic label)
 - "visualIdea": concrete visual to put on the slide (photo, single big stat, before/after diagram, short quote)
-- "speakerNote": 1 short reminder of what to say while this slide is up.`;
+- "speakerNote": 1 short reminder of what to say while this slide is up.
+
+${NO_FABRICATED_STATS_RULE}`;
 
       const { content } = await runChatCompletion({
         groq,

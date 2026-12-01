@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   Plus,
   Sparkles,
@@ -14,13 +14,12 @@ import {
   Lightbulb,
   BookOpen,
   AlertCircle,
-  X,
   Volume2,
   Square,
 } from 'lucide-react';
 import { FRAMEWORKS } from '../data/frameworks';
 import { persuadeDraft, synthesizeSpeechAudio } from '../services/api';
-import { sortElementsByFramework } from '../utils/speechMetrics';
+import { extractDataPlaceholders, sortElementsByFramework } from '../utils/speechMetrics';
 import {
   AgitationLevel,
   BenefitClarity,
@@ -49,6 +48,23 @@ const CLARITY_OPTIONS: Array<{ value: BenefitClarity; label: string; hint: strin
   { value: 'Explicit', label: 'Clear', hint: 'Direct benefit' },
   { value: 'Massive Return', label: 'Bold Return', hint: 'Big payoff' },
 ];
+
+function renderHighlightedPlaceholders(text: string): React.ReactNode {
+  const parts = text.split(/(\[[^\]]+\])/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith('[') && part.endsWith(']')) {
+      return (
+        <span
+          key={idx}
+          className="inline-block mx-0.5 px-1.5 py-0.5 rounded bg-rose-500/15 border border-dashed border-rose-400/50 text-rose-300 text-xs font-semibold align-baseline"
+        >
+          {part}
+        </span>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
 
 export const BuildStep: React.FC<BuildStepProps> = ({
   project,
@@ -103,6 +119,61 @@ export const BuildStep: React.FC<BuildStepProps> = ({
     return () => stopPreviewAudio();
   }, []);
 
+  const loadBlockIntoEditor = useCallback((el: SpeechElement) => {
+    setEditingId(el.id);
+    setSelectedStepId(el.stepId);
+    setOriginalDraft(el.originalDraft);
+    setPersuasiveAlternative(el.persuasiveAlternative);
+    setBoldPromise(el.boldPromise);
+    setAgitationLevel(el.agitationLevel);
+    setBenefitClarity(el.benefitClarity);
+    setPinAlternative(false);
+    setPinPromise(false);
+    setGeneratedOptions(null);
+    setCoachingTip('');
+    setAiError('');
+  }, []);
+
+  const openBlankAddMode = useCallback((stepId: string) => {
+    setEditingId(null);
+    setSelectedStepId(stepId);
+    setOriginalDraft('');
+    setPersuasiveAlternative('');
+    setBoldPromise('');
+    setAgitationLevel('Moderate');
+    setBenefitClarity('Explicit');
+    setPinAlternative(false);
+    setPinPromise(false);
+    setGeneratedOptions(null);
+    setCoachingTip('');
+    setAiError('');
+  }, []);
+
+  const selectStep = useCallback(
+    (stepId: string) => {
+      const existing = project.elements.find((e) => e.stepId === stepId);
+      if (existing) {
+        loadBlockIntoEditor(existing);
+      } else {
+        openBlankAddMode(stepId);
+      }
+    },
+    [project.elements, loadBlockIntoEditor, openBlankAddMode]
+  );
+
+  // When project or framework changes (including initial mount), auto-load first existing block so users never see an unexplained blank form next to a populated outline
+  useEffect(() => {
+    const firstStep = steps[0];
+    const matchForFirst = project.elements.find((e) => e.stepId === firstStep.id);
+    const initialEl = matchForFirst || project.elements[0];
+    if (initialEl) {
+      loadBlockIntoEditor(initialEl);
+    } else {
+      openBlankAddMode(firstStep.id);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project.id, project.frameworkId]);
+
   const handlePreviewVoice = async (key: string, text: string) => {
     if (!text.trim()) return;
     if (playingId === key) {
@@ -122,7 +193,6 @@ export const BuildStep: React.FC<BuildStepProps> = ({
       audio.onerror = () => setPlayingId(null);
       await audio.play();
     } catch {
-      // Fallback cleanly to browser voice
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
         const u = new SpeechSynthesisUtterance(text.trim());
         u.onend = () => setPlayingId(null);
@@ -134,21 +204,6 @@ export const BuildStep: React.FC<BuildStepProps> = ({
     }
   };
 
-  const resetComposer = (nextStepId?: string) => {
-    setEditingId(null);
-    setOriginalDraft('');
-    setPersuasiveAlternative('');
-    setBoldPromise('');
-    setAgitationLevel('Moderate');
-    setBenefitClarity('Explicit');
-    setPinAlternative(false);
-    setPinPromise(false);
-    setGeneratedOptions(null);
-    setCoachingTip('');
-    setAiError('');
-    if (nextStepId) setSelectedStepId(nextStepId);
-  };
-
   const applyTuningCombination = (
     nextAgitation: AgitationLevel,
     nextClarity: BenefitClarity,
@@ -158,7 +213,9 @@ export const BuildStep: React.FC<BuildStepProps> = ({
     const match =
       optionsList.find(
         (opt) => opt.agitationLevel === nextAgitation && opt.benefitClarity === nextClarity
-      ) || optionsList[0];
+      ) ||
+      optionsList.find((opt) => opt.agitationLevel === nextAgitation) ||
+      optionsList[0];
 
     if (!match) return;
     if (!pinAlternative) setPersuasiveAlternative(match.persuasiveAlternative);
@@ -166,13 +223,17 @@ export const BuildStep: React.FC<BuildStepProps> = ({
   };
 
   const handlePersuade = async () => {
-    if (!originalDraft.trim()) return;
+    const seedDraft = (originalDraft.trim() || persuasiveAlternative.trim());
+    if (!seedDraft) return;
+    if (!originalDraft.trim()) {
+      setOriginalDraft(seedDraft);
+    }
     setIsPersuading(true);
     setAiError('');
 
     try {
       const response = await persuadeDraft({
-        originalDraft: originalDraft.trim(),
+        originalDraft: seedDraft,
         elementType: activeStep.label,
         stepGuidance: activeStep.guidance,
         topic: project.topic,
@@ -190,7 +251,7 @@ export const BuildStep: React.FC<BuildStepProps> = ({
       setGeneratedOptions(options);
       setCoachingTip(response.coachingTip || '');
       applyTuningCombination(agitationLevel, benefitClarity, options);
-      onNotify('success', 'Generated 9 tuned versions—try adjusting the sliders!');
+      onNotify('success', 'Generated 9 tuned versions—switch sliders to compare!');
     } catch (err: any) {
       const msg = err?.message || 'Failed to enhance draft.';
       setAiError(msg);
@@ -223,8 +284,7 @@ export const BuildStep: React.FC<BuildStepProps> = ({
           : el
       );
       onUpdateProject({ elements: sortElementsByFramework(updated, project.frameworkId) });
-      onNotify('success', `Updated "${activeStep.shortLabel}" block.`);
-      resetComposer();
+      onNotify('success', `Saved changes to "${activeStep.shortLabel}".`);
     } else {
       const newEl: SpeechElement = {
         id: `el-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -248,28 +308,30 @@ export const BuildStep: React.FC<BuildStepProps> = ({
       const currentIdx = steps.findIndex((s) => s.id === activeStep.id);
       const nextStep = steps[currentIdx + 1];
       onNotify('success', `Added to ${activeStep.label}`);
-      resetComposer(nextStep ? nextStep.id : activeStep.id);
+      if (nextStep) {
+        const nextExisting = nextElements.find((el) => el.stepId === nextStep.id);
+        if (nextExisting) {
+          loadBlockIntoEditor(nextExisting);
+        } else {
+          openBlankAddMode(nextStep.id);
+        }
+      } else {
+        loadBlockIntoEditor(newEl);
+      }
     }
   };
 
-  const handleEditBlock = (el: SpeechElement) => {
-    setEditingId(el.id);
-    setSelectedStepId(el.stepId);
-    setOriginalDraft(el.originalDraft);
-    setPersuasiveAlternative(el.persuasiveAlternative);
-    setBoldPromise(el.boldPromise);
-    setAgitationLevel(el.agitationLevel);
-    setBenefitClarity(el.benefitClarity);
-    setGeneratedOptions(null);
-    setCoachingTip('');
-    setAiError('');
-  };
-
   const handleDeleteBlock = (id: string) => {
-    if (editingId === id) resetComposer();
-    onUpdateProject({
-      elements: project.elements.filter((el) => el.id !== id),
-    });
+    const remaining = project.elements.filter((el) => el.id !== id);
+    onUpdateProject({ elements: remaining });
+    if (editingId === id) {
+      const anotherForStep = remaining.find((el) => el.stepId === activeStep.id);
+      if (anotherForStep) {
+        loadBlockIntoEditor(anotherForStep);
+      } else {
+        openBlankAddMode(activeStep.id);
+      }
+    }
   };
 
   const handleMoveBlock = (index: number, direction: -1 | 1) => {
@@ -283,11 +345,19 @@ export const BuildStep: React.FC<BuildStepProps> = ({
 
   const coveredStepIds = new Set(project.elements.map((e) => e.stepId));
   const completenessPct = Math.round((coveredStepIds.size / steps.length) * 100);
+  const existingForActiveStep = project.elements.filter((e) => e.stepId === activeStep.id);
 
   const visibleElements =
-    filterMode === 'selected'
-      ? project.elements.filter((e) => e.stepId === activeStep.id)
-      : project.elements;
+    filterMode === 'selected' ? existingForActiveStep : project.elements;
+
+  const outlinePlaceholders = Array.from(
+    new Set(
+      project.elements.flatMap((el) => [
+        ...extractDataPlaceholders(el.persuasiveAlternative),
+        ...extractDataPlaceholders(el.boldPromise),
+      ])
+    )
+  );
 
   return (
     <div className="space-y-6">
@@ -299,7 +369,7 @@ export const BuildStep: React.FC<BuildStepProps> = ({
               {framework.name} — Section Roadmap
             </h2>
             <p className="text-xs text-zinc-400">
-              Click any section below to write, tune, or hear that part of your speech.
+              Click any section pill—or any card on the right—to edit, tune, or add talking points.
             </p>
           </div>
           <div className="flex items-center gap-2.5">
@@ -323,10 +393,7 @@ export const BuildStep: React.FC<BuildStepProps> = ({
               <button
                 key={s.id}
                 type="button"
-                onClick={() => {
-                  setSelectedStepId(s.id);
-                  setAiError('');
-                }}
+                onClick={() => selectStep(s.id)}
                 className={`flex items-center gap-2 px-3 py-2 rounded-xl text-xs font-medium border transition-all cursor-pointer ${
                   isSelected
                     ? 'bg-amber-400 text-amber-950 border-amber-300 font-bold shadow-[0_0_12px_rgba(251,191,36,0.18)]'
@@ -356,21 +423,43 @@ export const BuildStep: React.FC<BuildStepProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left Column: Guided Block Composer */}
         <div className="lg:col-span-5 bg-zinc-900/50 border border-zinc-800/80 rounded-2xl p-6 shadow-lg">
-          <div className="flex items-center justify-between mb-4">
-            <h3 className="text-amber-400 font-semibold flex items-center text-lg">
-              {editingId ? <Edit3 className="w-5 h-5 mr-2" /> : <Plus className="w-5 h-5 mr-2" />}
-              {editingId ? 'Edit Speech Block' : activeStep.label}
-            </h3>
-            {editingId && (
+          {/* Unmistakable Mode Banner */}
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <span
+              className={`text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full border ${
+                editingId
+                  ? 'bg-sky-500/15 border-sky-400/40 text-sky-300'
+                  : 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
+              }`}
+            >
+              {editingId ? 'Editing Existing Block' : 'Adding New Block'}
+            </span>
+
+            {editingId ? (
               <button
                 type="button"
-                onClick={() => resetComposer()}
-                className="text-xs text-zinc-400 hover:text-zinc-200 flex items-center gap-1 px-2 py-1 rounded-lg bg-zinc-800 cursor-pointer"
+                onClick={() => openBlankAddMode(activeStep.id)}
+                className="text-xs text-amber-300 hover:text-amber-200 flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 cursor-pointer font-medium"
               >
-                <X className="w-3.5 h-3.5" /> Cancel
+                <Plus className="w-3.5 h-3.5" /> Add Another Block
               </button>
+            ) : (
+              existingForActiveStep.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => loadBlockIntoEditor(existingForActiveStep[0])}
+                  className="text-xs text-sky-300 hover:text-sky-200 flex items-center gap-1 px-2.5 py-1 rounded-lg bg-zinc-800 hover:bg-zinc-700 cursor-pointer font-medium"
+                >
+                  <Edit3 className="w-3.5 h-3.5" /> Edit Saved Block
+                </button>
+              )
             )}
           </div>
+
+          <h3 className="text-amber-400 font-semibold flex items-center text-lg mb-4">
+            {editingId ? <Edit3 className="w-5 h-5 mr-2 shrink-0" /> : <Plus className="w-5 h-5 mr-2 shrink-0" />}
+            {activeStep.label}
+          </h3>
 
           <div className="bg-amber-400/5 border border-amber-400/20 rounded-xl p-3.5 mb-5">
             <p className="text-xs text-zinc-200 leading-relaxed mb-1">{activeStep.guidance}</p>
@@ -396,7 +485,7 @@ export const BuildStep: React.FC<BuildStepProps> = ({
                 <button
                   type="button"
                   onClick={handlePersuade}
-                  disabled={!originalDraft.trim() || isPersuading}
+                  disabled={(!originalDraft.trim() && !persuasiveAlternative.trim()) || isPersuading}
                   className="absolute right-2 top-2 bottom-2 px-3 bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/30 text-amber-300 text-xs font-semibold rounded-lg flex items-center transition-colors disabled:opacity-40 cursor-pointer"
                 >
                   {isPersuading ? (
@@ -423,13 +512,17 @@ export const BuildStep: React.FC<BuildStepProps> = ({
             )}
 
             <div className="bg-zinc-950/70 border border-zinc-800/80 rounded-xl p-3.5 space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-zinc-300 text-xs font-bold uppercase tracking-wider">
                   B. Tune Delivery Style
                 </span>
-                {generatedOptions && (
-                  <span className="text-[11px] text-amber-400 font-medium">
-                    Live AI variations ready
+                {generatedOptions ? (
+                  <span className="text-[11px] text-emerald-400 font-semibold">
+                    Live AI variations active
+                  </span>
+                ) : (
+                  <span className="text-[11px] text-zinc-500">
+                    Click Enhance to generate 9 tuned lines
                   </span>
                 )}
               </div>
@@ -578,7 +671,7 @@ export const BuildStep: React.FC<BuildStepProps> = ({
                 Your Speech Outline ({project.elements.length})
               </h3>
               <p className="text-xs text-zinc-400">
-                Blocks stay in speaking order from opening hook to closing promise.
+                Click any card to edit it on the left. Blocks stay in speaking order.
               </p>
             </div>
 
@@ -604,6 +697,13 @@ export const BuildStep: React.FC<BuildStepProps> = ({
             </div>
           </div>
 
+          {outlinePlaceholders.length > 0 && (
+            <div className="mb-3 p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl text-xs text-rose-200 shrink-0">
+              <strong className="text-rose-300">Fill in your own numbers before presenting:</strong>{' '}
+              {outlinePlaceholders.join(', ')}
+            </div>
+          )}
+
           <div className="flex-1 overflow-y-auto pr-1 space-y-3 custom-scrollbar min-h-0">
             {visibleElements.length === 0 ? (
               <div className="border border-dashed border-zinc-800 rounded-2xl h-full min-h-[340px] flex flex-col items-center justify-center text-center p-8 bg-zinc-950/40">
@@ -626,7 +726,8 @@ export const BuildStep: React.FC<BuildStepProps> = ({
                 return (
                   <div
                     key={el.id}
-                    className={`bg-zinc-950/90 p-4 sm:p-5 rounded-2xl border transition-colors ${
+                    onClick={() => loadBlockIntoEditor(el)}
+                    className={`bg-zinc-950/90 p-4 sm:p-5 rounded-2xl border transition-colors cursor-pointer ${
                       isEditingThis
                         ? 'border-amber-400/60 ring-1 ring-amber-400/30'
                         : 'border-zinc-800/90 hover:border-zinc-700'
@@ -640,9 +741,17 @@ export const BuildStep: React.FC<BuildStepProps> = ({
                         <span className="text-[11px] text-zinc-500">
                           {el.agitationLevel.split(' ')[0]} • {el.benefitClarity}
                         </span>
+                        {isEditingThis && (
+                          <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-400/30">
+                            ← Editing
+                          </span>
+                        )}
                       </div>
 
-                      <div className="flex items-center gap-1">
+                      <div
+                        className="flex items-center gap-1"
+                        onClick={(ev) => ev.stopPropagation()}
+                      >
                         <button
                           type="button"
                           onClick={() => handlePreviewVoice(el.id, el.persuasiveAlternative)}
@@ -675,7 +784,7 @@ export const BuildStep: React.FC<BuildStepProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleEditBlock(el)}
+                          onClick={() => loadBlockIntoEditor(el)}
                           className="p-1.5 text-zinc-500 hover:text-amber-400 rounded-lg hover:bg-zinc-900 cursor-pointer"
                           title="Edit block"
                         >
@@ -693,7 +802,7 @@ export const BuildStep: React.FC<BuildStepProps> = ({
                     </div>
 
                     <p className="text-zinc-100 font-medium text-sm sm:text-base leading-relaxed mb-2">
-                      “{el.persuasiveAlternative}”
+                      “{renderHighlightedPlaceholders(el.persuasiveAlternative)}”
                     </p>
 
                     {el.originalDraft && el.originalDraft !== el.persuasiveAlternative && (
@@ -710,7 +819,7 @@ export const BuildStep: React.FC<BuildStepProps> = ({
                         <span className="text-amber-400/90 font-bold uppercase tracking-wider mr-1.5">
                           Takeaway:
                         </span>
-                        {el.boldPromise}
+                        {renderHighlightedPlaceholders(el.boldPromise)}
                       </div>
                     )}
                   </div>
