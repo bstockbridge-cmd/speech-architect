@@ -110,7 +110,7 @@ export async function analyzePitchTranscript(params: {
 export async function synthesizeSpeechAudio(params: {
   text: string;
   voice: OrpheusVoice;
-}): Promise<Blob> {
+}): Promise<{ blob: Blob; totalChunks: number; cacheHits: number }> {
   const response = await fetch('/api/tts', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -126,7 +126,10 @@ export async function synthesizeSpeechAudio(params: {
     throw err;
   }
 
-  return response.blob();
+  const totalChunks = Number(response.headers.get('X-TTS-Chunks') || 0);
+  const cacheHits = Number(response.headers.get('X-TTS-Cache-Hits') || 0);
+  const blob = await response.blob();
+  return { blob, totalChunks, cacheHits };
 }
 
 export async function transcribeAudioBlob(blob: Blob): Promise<{ text: string; modelUsed: string }> {

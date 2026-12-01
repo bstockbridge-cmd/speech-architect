@@ -144,6 +144,8 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
   const [scriptQuickFill, setScriptQuickFill] = useState<{ tag: string; value: string } | null>(null);
 
+  const [isAuditioningVoice, setIsAuditioningVoice] = useState(false);
+
   const supportsSpeechSynthesis = typeof window !== 'undefined' && 'speechSynthesis' in window;
 
   useEffect(() => {
@@ -151,6 +153,20 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
       studioAudioRef.current.playbackRate = studioPlaybackRate;
     }
   }, [studioPlaybackRate, studioAudioUrl]);
+
+  // Stop and clear previous speech audio if user switches speeches
+  useEffect(() => {
+    if (supportsSpeechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
+    setIsSpeakingBrowser(false);
+    setStudioAudioUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+    setSynthesizedForScript(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [project.id]);
 
   useEffect(() => {
     return () => {
@@ -271,21 +287,41 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
     window.speechSynthesis.speak(utterance);
   };
 
-  const handleGenerateStudioAudio = async () => {
-    if (!project.script.trim()) return;
-    setIsSynthesizing(true);
+  const handleGenerateStudioAudio = async (auditionOnly = false) => {
+    const trimmed = project.script.trim();
+    if (!trimmed) return;
+
+    const targetText = auditionOnly
+      ? trimmed.slice(0, 190).replace(/\s+\S*$/, '').trim() || trimmed.slice(0, 190)
+      : trimmed;
+
+    if (auditionOnly) {
+      setIsAuditioningVoice(true);
+    } else {
+      setIsSynthesizing(true);
+    }
     setErrorMsg('');
 
     try {
-      const wavBlob = await synthesizeSpeechAudio({
-        text: project.script,
+      const { blob, totalChunks, cacheHits } = await synthesizeSpeechAudio({
+        text: targetText,
         voice: orpheusVoice,
       });
       if (studioAudioUrl) URL.revokeObjectURL(studioAudioUrl);
-      const url = URL.createObjectURL(wavBlob);
+      const url = URL.createObjectURL(blob);
       setStudioAudioUrl(url);
-      setSynthesizedForScript(project.script);
-      onNotify('success', `Generated Orpheus neural audio (${orpheusVoice})!`);
+      setSynthesizedForScript(auditionOnly ? null : project.script);
+
+      if (auditionOnly) {
+        onNotify('success', `Auditioned "${orpheusVoice}" voice (1 API call)!`);
+      } else if (cacheHits > 0 && totalChunks > 0) {
+        onNotify(
+          'success',
+          `Orpheus audio ready (${cacheHits}/${totalChunks} chunks reused from cache)!`
+        );
+      } else {
+        onNotify('success', `Generated Orpheus neural audio (${orpheusVoice})!`);
+      }
     } catch (err: any) {
       const msg = err?.message || 'Orpheus Studio Audio unavailable.';
       if (err?.fallbackToBrowser) {
@@ -295,6 +331,7 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
       }
     } finally {
       setIsSynthesizing(false);
+      setIsAuditioningVoice(false);
     }
   };
 
@@ -452,8 +489,23 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
             </select>
             <button
               type="button"
-              onClick={handleGenerateStudioAudio}
-              disabled={isSynthesizing || !project.script.trim()}
+              onClick={() => handleGenerateStudioAudio(true)}
+              disabled={isSynthesizing || isAuditioningVoice || !project.script.trim()}
+              title="Preview just the opening ~190 characters using only 1 API request before rendering the whole script"
+              className="px-3 py-1.5 rounded-xl bg-zinc-950 hover:bg-zinc-900 border border-zinc-800 hover:border-amber-400/40 text-zinc-200 text-xs font-medium flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
+            >
+              {isAuditioningVoice ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400" />
+              ) : (
+                <Volume2 className="w-3.5 h-3.5 text-amber-400" />
+              )}
+              {isAuditioningVoice ? 'Testing Voice...' : 'Test Voice (Opening)'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleGenerateStudioAudio(false)}
+              disabled={isSynthesizing || isAuditioningVoice || !project.script.trim()}
               className="px-3.5 py-1.5 rounded-xl bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/35 text-amber-300 text-xs font-semibold flex items-center gap-1.5 disabled:opacity-40 cursor-pointer"
             >
               {isSynthesizing ? (
@@ -462,7 +514,9 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
                 <Sparkles className="w-3.5 h-3.5" />
               )}
               {isSynthesizing
-                ? 'Synthesizing Audio...'
+                ? project.script.length > 1200
+                  ? 'Synthesizing (Paced Safely)...'
+                  : 'Synthesizing Audio...'
                 : studioAudioUrl
                   ? 'Regenerate Studio Audio'
                   : 'Generate Studio Audio'}

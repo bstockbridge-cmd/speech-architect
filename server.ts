@@ -144,92 +144,172 @@ function handleAiError(res: express.Response, error: any, fallbackMessage: strin
   return res.status(status >= 400 && status < 600 ? status : 500).json({ error: message });
 }
 
-// ---------- Orpheus TTS Chunking & Lossless WAV Concatenation ----------
+// ---------- Orpheus TTS Chunking, Rate Pacer, LRU Cache & Lossless WAV Concatenation ----------
+
+const ORPHEUS_MAX_RPM = Math.max(1, Number(process.env.GROQ_TTS_RPM) || 9);
+const ORPHEUS_MAX_TPM = Math.max(100, Number(process.env.GROQ_TTS_TPM) || 1100);
+const ORPHEUS_WINDOW_MS = 61_000;
+const ORPHEUS_CACHE_MAX = 250;
+
+const orpheusCache = new Map<string, Buffer>();
+const orpheusWindow: Array<{ ts: number; tokens: number }> = [];
+let orpheusQueue: Promise<unknown> = Promise.resolve();
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function estimateOrpheusTokens(text: string): number {
+  return Math.ceil(text.length / 3.2) + 8;
+}
+
+function enqueueOrpheus<T>(fn: () => Promise<T>): Promise<T> {
+  const run = orpheusQueue.then(fn, fn);
+  orpheusQueue = run.catch(() => undefined);
+  return run;
+}
+
+async function waitForOrpheusBudget(tokensNeeded: number): Promise<void> {
+  while (true) {
+    const now = Date.now();
+    while (orpheusWindow.length > 0 && now - orpheusWindow[0].ts >= ORPHEUS_WINDOW_MS) {
+      orpheusWindow.shift();
+    }
+    const usedTokens = orpheusWindow.reduce((sum, item) => sum + item.tokens, 0);
+    const rpmFull = orpheusWindow.length >= ORPHEUS_MAX_RPM;
+    const tpmFull = orpheusWindow.length > 0 && usedTokens + tokensNeeded > ORPHEUS_MAX_TPM;
+
+    if (!rpmFull && !tpmFull) {
+      orpheusWindow.push({ ts: now, tokens: tokensNeeded });
+      return;
+    }
+
+    const oldestTs = orpheusWindow[0]?.ts ?? now;
+    const waitMs = Math.max(250, oldestTs + ORPHEUS_WINDOW_MS - now + 150);
+    await sleep(waitMs);
+  }
+}
+
+async function synthesizeOrpheusChunkWithRetry(
+  groq: Groq,
+  voice: string,
+  text: string
+): Promise<{ buf: Buffer; cacheHit: boolean }> {
+  const cacheKey = `${voice}::${text}`;
+  const cached = orpheusCache.get(cacheKey);
+  if (cached) {
+    orpheusCache.delete(cacheKey);
+    orpheusCache.set(cacheKey, cached);
+    return { buf: cached, cacheHit: true };
+  }
+
+  return enqueueOrpheus(async () => {
+    const rechecked = orpheusCache.get(cacheKey);
+    if (rechecked) {
+      orpheusCache.delete(cacheKey);
+      orpheusCache.set(cacheKey, rechecked);
+      return { buf: rechecked, cacheHit: true };
+    }
+
+    const tokensNeeded = estimateOrpheusTokens(text);
+    const fallbackDelays = [2500, 6000, 12000];
+
+    for (let attempt = 0; attempt <= fallbackDelays.length; attempt++) {
+      await waitForOrpheusBudget(tokensNeeded);
+      try {
+        const audioRes = await groq.audio.speech.create({
+          model: TTS_MODEL,
+          voice,
+          input: text,
+          response_format: "wav",
+        });
+        const buf = Buffer.from(await audioRes.arrayBuffer());
+        orpheusCache.set(cacheKey, buf);
+        if (orpheusCache.size > ORPHEUS_CACHE_MAX) {
+          const firstKey = orpheusCache.keys().next().value;
+          if (firstKey !== undefined) orpheusCache.delete(firstKey);
+        }
+        return { buf, cacheHit: false };
+      } catch (err: any) {
+        const status = Number(err?.status || 0);
+        if (status === 429 && attempt < fallbackDelays.length) {
+          const retryAfterHeader = err?.headers?.get?.("retry-after");
+          const headerMs = retryAfterHeader ? Number(retryAfterHeader) * 1000 : NaN;
+          const waitMs = Number.isFinite(headerMs) && headerMs > 0
+            ? headerMs + 300
+            : fallbackDelays[attempt];
+          console.warn(`Orpheus 429 on chunk; waiting ${waitMs}ms before retry ${attempt + 1}`);
+          await sleep(waitMs);
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    throw new Error("Orpheus TTS rate limit retries exhausted");
+  });
+}
 
 interface TtsSegment {
   text: string;
   pauseAfterMs: number;
 }
 
-function splitTextForOrpheus(rawText: string, maxChars = 180): TtsSegment[] {
-  // Replace [PAUSE] / [BREATHE] with explicit pause marker, strip visual cues
+function splitTextForOrpheus(rawText: string, maxChars = 195): TtsSegment[] {
+  // Convert [PAUSE] / [BREATHE] into natural ellipsis pauses inside the chunk instead of splitting into extra API calls
   const normalized = rawText
-    .replace(/\[(PAUSE|BREATHE)\]/gi, " ||PAUSE|| ")
+    .replace(/\[(PAUSE|BREATHE)\]/gi, " ... ")
     .replace(/\[(EMPHASIS|SLOW DOWN|SMILE)\]/gi, " ")
+    .replace(/\s+\.\.\.\s+/g, "... ")
     .replace(/\s+/g, " ")
     .trim();
 
   if (!normalized) return [];
 
-  const blocks = normalized.split("||PAUSE||");
-  const segments: TtsSegment[] = [];
+  const sentences = normalized.match(/[^.!?]+[.!?]*\s*/g) || [normalized];
+  const packed: string[] = [];
 
-  blocks.forEach((block, blockIdx) => {
-    const cleanBlock = block.trim();
-    const isLastBlock = blockIdx === blocks.length - 1;
+  for (const rawSentence of sentences) {
+    const sentence = rawSentence.trim();
+    if (!sentence) continue;
 
-    if (!cleanBlock) {
-      if (segments.length > 0 && !isLastBlock) {
-        segments[segments.length - 1].pauseAfterMs += 300;
-      }
-      return;
-    }
-
-    // Split on sentence boundaries first
-    const sentences = cleanBlock.match(/[^.!?]+[.!?]*\s*/g) || [cleanBlock];
-    const blockSegments: string[] = [];
-
-    for (const rawSentence of sentences) {
-      const sentence = rawSentence.trim();
-      if (!sentence) continue;
-
-      if (sentence.length <= maxChars) {
-        const prev = blockSegments[blockSegments.length - 1];
-        if (prev && prev.length + 1 + sentence.length <= maxChars) {
-          blockSegments[blockSegments.length - 1] = `${prev} ${sentence}`;
-        } else {
-          blockSegments.push(sentence);
-        }
+    if (sentence.length <= maxChars) {
+      const prev = packed[packed.length - 1];
+      if (prev && prev.length + 1 + sentence.length <= maxChars) {
+        packed[packed.length - 1] = `${prev} ${sentence}`;
       } else {
-        // Split long sentence on commas/semicolons or words
-        const clauses = sentence.split(/(?<=[,;:\u2014])\s+/);
-        for (const clause of clauses) {
-          if (clause.length <= maxChars) {
-            const prev = blockSegments[blockSegments.length - 1];
-            if (prev && prev.length + 1 + clause.length <= maxChars) {
-              blockSegments[blockSegments.length - 1] = `${prev} ${clause}`;
-            } else {
-              blockSegments.push(clause);
-            }
+        packed.push(sentence);
+      }
+    } else {
+      const clauses = sentence.split(/(?<=[,;:\u2014])\s+/);
+      for (const clause of clauses) {
+        if (clause.length <= maxChars) {
+          const prev = packed[packed.length - 1];
+          if (prev && prev.length + 1 + clause.length <= maxChars) {
+            packed[packed.length - 1] = `${prev} ${clause}`;
           } else {
-            const words = clause.split(/\s+/);
-            let current = "";
-            for (const w of words) {
-              if (!current) {
-                current = w.slice(0, maxChars);
-              } else if (current.length + 1 + w.length <= maxChars) {
-                current += ` ${w}`;
-              } else {
-                blockSegments.push(current);
-                current = w.slice(0, maxChars);
-              }
-            }
-            if (current) blockSegments.push(current);
+            packed.push(clause);
           }
+        } else {
+          const words = clause.split(/\s+/);
+          let current = "";
+          for (const w of words) {
+            if (!current) {
+              current = w.slice(0, maxChars);
+            } else if (current.length + 1 + w.length <= maxChars) {
+              current += ` ${w}`;
+            } else {
+              packed.push(current);
+              current = w.slice(0, maxChars);
+            }
+          }
+          if (current) packed.push(current);
         }
       }
     }
+  }
 
-    blockSegments.forEach((txt, idx) => {
-      const isLastInBlock = idx === blockSegments.length - 1;
-      segments.push({
-        text: txt,
-        pauseAfterMs: isLastInBlock && !isLastBlock ? 320 : 60,
-      });
-    });
-  });
-
-  return segments;
+  return packed.map((txt) => ({ text: txt, pauseAfterMs: 70 }));
 }
 
 function parseWavChunks(buf: Buffer): {
@@ -877,7 +957,7 @@ Apply the requested change while keeping the speech natural to say aloud. Preser
     }
   });
 
-  // 8. Orpheus English Neural TTS (chunked <= 180 chars + lossless WAV merge)
+  // 8. Orpheus English Neural TTS (packed <= 195 chars + LRU cache + rate pacer + lossless WAV merge)
   app.post("/api/tts", async (req, res) => {
     const groq = getGroqClient();
     if (!groq) {
@@ -894,26 +974,25 @@ Apply the requested change while keeping the speech natural to say aloud. Preser
       }
 
       const safeVoice = ORPHEUS_VOICES.includes(voice) ? voice : "troy";
-      const segments = splitTextForOrpheus(text, 180).slice(0, 28); // Guard up to ~5000 chars per render
+      const segments = splitTextForOrpheus(text, 195).slice(0, 28); // Guard up to ~5400 chars per render
       if (segments.length === 0) {
         return res.status(400).json({ error: "No speakable text provided" });
       }
 
       const wavParts: Array<{ buf: Buffer; pauseAfterMs: number }> = [];
+      let cacheHits = 0;
+
       for (const seg of segments) {
-        const audioRes = await groq.audio.speech.create({
-          model: TTS_MODEL,
-          voice: safeVoice,
-          input: seg.text,
-          response_format: "wav",
-        });
-        const arrayBuf = await audioRes.arrayBuffer();
-        wavParts.push({ buf: Buffer.from(arrayBuf), pauseAfterMs: seg.pauseAfterMs });
+        const { buf, cacheHit } = await synthesizeOrpheusChunkWithRetry(groq, safeVoice, seg.text);
+        if (cacheHit) cacheHits++;
+        wavParts.push({ buf, pauseAfterMs: seg.pauseAfterMs });
       }
 
       const merged = buildMergedWav(wavParts);
       res.setHeader("Content-Type", "audio/wav");
       res.setHeader("Content-Length", String(merged.length));
+      res.setHeader("X-TTS-Chunks", String(segments.length));
+      res.setHeader("X-TTS-Cache-Hits", String(cacheHits));
       res.send(merged);
     } catch (error: any) {
       console.error("Orpheus TTS error:", error);
