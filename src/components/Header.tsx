@@ -140,7 +140,7 @@ export const Header: React.FC<HeaderProps> = ({
               SPEECH ARCHITECT
             </span>
             <span className="text-[10px] md:text-xs font-bold tracking-widest text-[#FFB800] uppercase leading-none">
-              MULTIMODAL STUDENT SPEECH STUDIO
+              SCRIPT CONSTRUCTION LAB
             </span>
           </div>
         </div>
