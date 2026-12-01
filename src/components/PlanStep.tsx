@@ -11,6 +11,7 @@ import {
   Check,
   AlertCircle,
   Camera,
+  RotateCcw,
 } from 'lucide-react';
 import { FRAMEWORKS, TONE_OPTIONS } from '../data/frameworks';
 import { extractBriefFromImage, generateStarterOutline } from '../services/api';
@@ -30,6 +31,7 @@ interface PlanStepProps {
   onUpdateProject: (patch: Partial<SpeechProject>) => void;
   onGoToBuild: () => void;
   onLoadSample: (index: number) => void;
+  onRequestReset: () => void;
   onNotify: (type: 'success' | 'error' | 'info', message: string) => void;
 }
 
@@ -39,6 +41,7 @@ export const PlanStep: React.FC<PlanStepProps> = ({
   onUpdateProject,
   onGoToBuild,
   onLoadSample,
+  onRequestReset,
   onNotify,
 }) => {
   const [isGenerating, setIsGenerating] = useState(false);
@@ -188,6 +191,16 @@ export const PlanStep: React.FC<PlanStepProps> = ({
             <BookOpen className="w-3.5 h-3.5 text-amber-400" />
             Try Class Talk
           </button>
+          {(project.topic.trim() || project.elements.length > 0 || project.script.trim()) && (
+            <button
+              type="button"
+              onClick={onRequestReset}
+              className="px-3.5 py-2 rounded-xl bg-zinc-900 hover:bg-red-500/10 border border-zinc-700 hover:border-red-500/40 text-xs font-medium text-zinc-300 hover:text-red-300 transition-colors cursor-pointer flex items-center gap-1.5"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Start Over
+            </button>
+          )}
         </div>
       </div>
 

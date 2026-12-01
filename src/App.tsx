@@ -160,6 +160,12 @@ export default function App() {
 
   const handleConfirmResetCurrent = () => {
     updateActiveProject({
+      title: 'My Speech',
+      topic: '',
+      audience: '',
+      goal: '',
+      tone: 'Confident & Direct',
+      targetMinutes: 3,
       elements: [],
       script: '',
       previousScript: undefined,
@@ -168,7 +174,7 @@ export default function App() {
     });
     setShowResetConfirm(false);
     setActiveStage('plan');
-    notify('info', 'Cleared outline and script for this speech.');
+    notify('info', 'Speech reset—ready for a fresh start!');
   };
 
   return (
@@ -181,6 +187,7 @@ export default function App() {
           activeProject={activeProject}
           onSelectProject={handleSelectProject}
           onCreateProject={handleCreateProject}
+          onRequestReset={() => setShowResetConfirm(true)}
           onLoadSampleProject={handleLoadSampleProject}
           onDeleteProject={handleDeleteProject}
           onOpenGuide={() => setShowGuide(true)}
@@ -209,6 +216,7 @@ export default function App() {
                   onUpdateProject={updateActiveProject}
                   onGoToBuild={() => setActiveStage('build')}
                   onLoadSample={handleLoadSampleProject}
+                  onRequestReset={() => setShowResetConfirm(true)}
                   onNotify={notify}
                 />
               )}
@@ -265,29 +273,38 @@ export default function App() {
 
       {showResetConfirm && (
         <div className="fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4 z-[70] print:hidden">
-          <div className="bg-zinc-900 border border-red-500/30 rounded-3xl p-6 md:p-8 max-w-sm w-full shadow-2xl">
-            <h3 className="text-xl font-bold text-red-400 mb-2 flex items-center">
+          <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-6 md:p-8 max-w-md w-full shadow-2xl">
+            <h3 className="text-xl font-bold text-amber-400 mb-2 flex items-center">
               <AlertCircle className="w-5 h-5 mr-2" />
-              Clear Speech Data?
+              Start Over?
             </h3>
-            <p className="text-zinc-300 text-sm mb-6 leading-relaxed">
-              This clears all outline blocks, script, slides, and rehearsal history for{' '}
-              <strong className="text-white">“{activeProject.title}”</strong>. Export a JSON backup first if you want to keep a copy.
+            <p className="text-zinc-300 text-sm mb-5 leading-relaxed">
+              Choose whether to start a <strong className="text-white">new blank speech</strong> (keeping “{activeProject.title}” saved) or completely <strong className="text-white">reset this speech</strong> back to Step 1.
             </p>
-            <div className="flex gap-3">
+            <div className="space-y-2.5">
               <button
                 type="button"
-                onClick={() => setShowResetConfirm(false)}
-                className="flex-1 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-medium py-2.5 rounded-xl transition-colors cursor-pointer"
+                onClick={() => {
+                  setShowResetConfirm(false);
+                  handleCreateProject();
+                }}
+                className="w-full bg-amber-400 hover:bg-amber-500 text-amber-950 font-bold py-2.5 rounded-xl transition-colors cursor-pointer text-sm"
               >
-                Cancel
+                + Start New Blank Speech (Keep Current Saved)
               </button>
               <button
                 type="button"
                 onClick={handleConfirmResetCurrent}
-                className="flex-1 bg-red-500/20 hover:bg-red-500/30 text-red-300 border border-red-500/30 font-medium py-2.5 rounded-xl transition-colors cursor-pointer"
+                className="w-full bg-red-500/15 hover:bg-red-500/25 text-red-300 border border-red-500/30 font-semibold py-2.5 rounded-xl transition-colors cursor-pointer text-sm"
               >
-                Yes, Clear
+                Reset & Clear Current Speech
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowResetConfirm(false)}
+                className="w-full bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-medium py-2.5 rounded-xl transition-colors cursor-pointer text-sm"
+              >
+                Cancel
               </button>
             </div>
           </div>

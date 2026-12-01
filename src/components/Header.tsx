@@ -12,6 +12,7 @@ import {
   Sparkles,
   Trash2,
   Cpu,
+  RotateCcw,
 } from 'lucide-react';
 import { FRAMEWORKS } from '../data/frameworks';
 import {
@@ -28,6 +29,7 @@ interface HeaderProps {
   activeProject: SpeechProject;
   onSelectProject: (id: string) => void;
   onCreateProject: () => void;
+  onRequestReset: () => void;
   onLoadSampleProject: (sampleIndex: number) => void;
   onDeleteProject: (id: string) => void;
   onOpenGuide: () => void;
@@ -43,6 +45,7 @@ export const Header: React.FC<HeaderProps> = ({
   activeProject,
   onSelectProject,
   onCreateProject,
+  onRequestReset,
   onLoadSampleProject,
   onDeleteProject,
   onOpenGuide,
@@ -269,10 +272,41 @@ export const Header: React.FC<HeaderProps> = ({
                     <Sparkles className="w-3.5 h-3.5 text-amber-400" />
                     Example: Sleep & Memory (Class)
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onRequestReset();
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl text-xs font-medium text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Start Over (Clear Current)
+                  </button>
                 </div>
               </div>
             )}
           </div>
+
+          <button
+            type="button"
+            onClick={onCreateProject}
+            className="text-amber-300 hover:text-amber-200 bg-amber-400/10 hover:bg-amber-400/20 border border-amber-400/30 text-sm font-semibold flex items-center transition-colors px-3 py-2 rounded-xl cursor-pointer"
+            title="Start a brand-new blank speech while keeping this one saved"
+          >
+            <Plus className="w-4 h-4 mr-1" />
+            New
+          </button>
+
+          <button
+            type="button"
+            onClick={onRequestReset}
+            className="text-zinc-300 hover:text-red-300 bg-zinc-900 border border-zinc-800 hover:border-red-500/35 text-sm flex items-center transition-colors px-3 py-2 rounded-xl cursor-pointer"
+            title="Reset current speech and start over"
+          >
+            <RotateCcw className="w-4 h-4 mr-1.5" />
+            Start Over
+          </button>
 
           <button
             type="button"
