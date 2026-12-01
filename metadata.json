@@ -1,0 +1,10 @@
+{
+  "name": "Speech Architect",
+  "description": "Full-featured multimodal student speech builder, teleprompter, AI delivery coach, Q&A sparring simulator, and cue-card studio powered by Groq.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
