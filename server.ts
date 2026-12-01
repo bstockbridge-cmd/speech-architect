@@ -25,7 +25,11 @@ const VISION_MODEL = "qwen/qwen3.8-27b";
 const STT_PRIMARY_MODEL = "whisper-large-v3-turbo";
 const STT_FALLBACK_MODEL = "whisper-large-v3";
 const TTS_MODEL = "canopylabs/orpheus-v1-english";
-const GEMINI_TTS_MODEL = "gemini-2.5-flash-preview-tts";
+const GEMINI_TTS_MODELS = [
+  "gemini-3.8-flash-tts",
+  "gemini-3.8-flash-lite-tts",
+  "gemini-2.5-flash-preview-tts",
+] as const;
 const ORPHEUS_VOICES = ["troy", "autumn", "diana", "hannah", "austin", "daniel"] as const;
 
 const GEMINI_VOICE_MAP: Record<string, string> = {
@@ -509,10 +513,10 @@ function buildMergedWav(parts: Array<{ buf: Buffer; pauseAfterMs: number }>): Bu
   return Buffer.concat([header, dataHeader, ...pcmBuffers]);
 }
 
-// ---------- Gemini 2.5 Flash TTS Fallback (Single-Request Full Speech + PCM-to-WAV) ----------
+// ---------- Gemini 3.8 Flash TTS Fallback (Single-Request Full Speech + PCM-to-WAV) ----------
 
 const GEMINI_TTS_CACHE_MAX = 50;
-const geminiTtsCache = new Map<string, Buffer>();
+const geminiTtsCache = new Map<string, { wav: Buffer; modelUsed: string }>();
 
 function pcmToWavBuffer(pcmBuffer: Buffer, sampleRate = 24000): Buffer {
   const numChannels = 1;
@@ -541,75 +545,102 @@ function pcmToWavBuffer(pcmBuffer: Buffer, sampleRate = 24000): Buffer {
 
 async function synthesizeWithGeminiTts(
   text: string,
-  voice: string
-): Promise<{ wav: Buffer; cacheHit: boolean }> {
+  voice: string,
+  audition = false
+): Promise<{ wav: Buffer; cacheHit: boolean; modelUsed: string }> {
   const gemini = getGeminiClient();
   if (!gemini) {
     throw new Error("GEMINI_API_KEY is not configured for fallback TTS.");
   }
 
   const geminiVoice = GEMINI_VOICE_MAP[voice] || "Charon";
+  // Map Speech Architect cues to Gemini 3.8 native square-bracket delivery tags
   const spokenScript = text
-    .replace(/\[(PAUSE|BREATHE)\]/gi, " ... ")
-    .replace(/\[(EMPHASIS|SLOW DOWN|SMILE)\]/gi, " ")
+    .replace(/\[(PAUSE|BREATHE)\]/gi, " [short pause] ")
+    .replace(/\[SLOW DOWN\]/gi, " [slow] ")
+    .replace(/\[(EMPHASIS|SMILE)\]/gi, " ")
     .replace(/\s+/g, " ")
     .trim();
 
-  const cacheKey = `${geminiVoice}::${spokenScript}`;
-  const cached = geminiTtsCache.get(cacheKey);
-  if (cached) {
-    geminiTtsCache.delete(cacheKey);
-    geminiTtsCache.set(cacheKey, cached);
-    return { wav: cached, cacheHit: true };
-  }
+  const preferLite = audition || spokenScript.length <= 220;
+  const candidateModels = preferLite
+    ? ([GEMINI_TTS_MODELS[1], GEMINI_TTS_MODELS[0], GEMINI_TTS_MODELS[2]] as const)
+    : GEMINI_TTS_MODELS;
 
-  const response = await gemini.models.generateContent({
-    model: GEMINI_TTS_MODEL,
-    contents: [
-      {
-        role: "user",
-        parts: [
+  let lastError: any = null;
+  for (const modelCandidate of candidateModels) {
+    const cacheKey = `${modelCandidate}::${geminiVoice}::${spokenScript}`;
+    const cached = geminiTtsCache.get(cacheKey);
+    if (cached) {
+      geminiTtsCache.delete(cacheKey);
+      geminiTtsCache.set(cacheKey, cached);
+      return { wav: cached.wav, cacheHit: true, modelUsed: cached.modelUsed };
+    }
+
+    try {
+      const response = await gemini.models.generateContent({
+        model: modelCandidate,
+        contents: [
           {
-            text: `Read the following speech aloud naturally as a confident, engaging speaker (treat "..." as a brief dramatic pause):\n\n${spokenScript}`,
+            role: "user",
+            parts: [
+              {
+                text: `Speak the following presentation naturally as a confident, engaging speaker:\n\n${spokenScript}`,
+              },
+            ],
           },
         ],
-      },
-    ],
-    config: {
-      responseModalities: ["AUDIO"],
-      speechConfig: {
-        voiceConfig: {
-          prebuiltVoiceConfig: {
-            voiceName: geminiVoice,
+        config: {
+          responseModalities: ["AUDIO"],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: {
+                voiceName: geminiVoice,
+              },
+            },
           },
         },
-      },
-    },
-  });
+      });
 
-  const parts = response.candidates?.[0]?.content?.parts || [];
-  const pcmChunks: Buffer[] = [];
-  let sampleRate = 24000;
+      const parts = response.candidates?.[0]?.content?.parts || [];
+      const pcmChunks: Buffer[] = [];
+      let sampleRate = 24000;
 
-  for (const part of parts) {
-    if (part.inlineData?.data) {
-      const rateMatch = String(part.inlineData.mimeType || "").match(/rate=(\d+)/i);
-      if (rateMatch) sampleRate = Number(rateMatch[1]) || 24000;
-      pcmChunks.push(Buffer.from(part.inlineData.data, "base64"));
+      for (const part of parts) {
+        if (part.inlineData?.data) {
+          const rateMatch = String(part.inlineData.mimeType || "").match(/rate=(\d+)/i);
+          if (rateMatch) sampleRate = Number(rateMatch[1]) || 24000;
+          pcmChunks.push(Buffer.from(part.inlineData.data, "base64"));
+        }
+      }
+
+      if (pcmChunks.length === 0) {
+        throw new Error(`Gemini TTS (${modelCandidate}) returned no audio payload.`);
+      }
+
+      const wav = pcmToWavBuffer(Buffer.concat(pcmChunks), sampleRate);
+      geminiTtsCache.set(cacheKey, { wav, modelUsed: modelCandidate });
+      if (geminiTtsCache.size > GEMINI_TTS_CACHE_MAX) {
+        const firstKey = geminiTtsCache.keys().next().value;
+        if (firstKey !== undefined) geminiTtsCache.delete(firstKey);
+      }
+      return { wav, cacheHit: false, modelUsed: modelCandidate };
+    } catch (err: any) {
+      lastError = err;
+      const status = Number(err?.status || 0);
+      const msg = String(err?.message || "");
+      const isRetryable =
+        status === 400 ||
+        status === 404 ||
+        status === 429 ||
+        status === 503 ||
+        /not found|quota|exhausted|unavailable|unsupported/i.test(msg);
+      if (!isRetryable) throw err;
+      console.warn(`Gemini TTS model ${modelCandidate} failed (${status || msg}), trying next fallback...`);
     }
   }
 
-  if (pcmChunks.length === 0) {
-    throw new Error("Gemini TTS returned no audio payload.");
-  }
-
-  const wav = pcmToWavBuffer(Buffer.concat(pcmChunks), sampleRate);
-  geminiTtsCache.set(cacheKey, wav);
-  if (geminiTtsCache.size > GEMINI_TTS_CACHE_MAX) {
-    const firstKey = geminiTtsCache.keys().next().value;
-    if (firstKey !== undefined) geminiTtsCache.delete(firstKey);
-  }
-  return { wav, cacheHit: false };
+  throw lastError || new Error("All Gemini TTS models failed.");
 }
 
 async function startServer() {
@@ -630,7 +661,7 @@ async function startServer() {
         vision: VISION_MODEL,
         stt: [STT_PRIMARY_MODEL, STT_FALLBACK_MODEL],
         tts: TTS_MODEL,
-        ttsFallback: GEMINI_TTS_MODEL,
+        ttsFallback: GEMINI_TTS_MODELS,
         voices: ORPHEUS_VOICES,
       },
     });
@@ -1174,10 +1205,10 @@ Apply the requested change while keeping the speech natural to say aloud. Preser
     }
   });
 
-  // 8. Hybrid Neural TTS: Groq Orpheus primary (packed + cached + paced) -> Gemini 2.5 Flash TTS automatic 1-call fallback
+  // 8. Hybrid Neural TTS: Groq Orpheus primary (packed + cached + paced) -> Gemini 3.8 Flash TTS automatic 1-call fallback
   app.post("/api/tts", async (req, res) => {
     try {
-      const { text, voice = "troy", provider = "auto" } = req.body;
+      const { text, voice = "troy", provider = "auto", audition = false } = req.body;
       if (!text || typeof text !== "string" || !text.trim()) {
         return res.status(400).json({ error: "Missing text to speak" });
       }
@@ -1185,15 +1216,30 @@ Apply the requested change while keeping the speech natural to say aloud. Preser
       const safeVoice = ORPHEUS_VOICES.includes(voice) ? voice : "troy";
       const safeProvider: "auto" | "groq" | "gemini" =
         provider === "groq" || provider === "gemini" ? provider : "auto";
+      const isAudition = Boolean(audition);
 
-      if (safeProvider === "gemini") {
-        const { wav, cacheHit } = await synthesizeWithGeminiTts(text, safeVoice);
+      const sendGeminiAudio = async () => {
+        const { wav, cacheHit, modelUsed } = await synthesizeWithGeminiTts(text, safeVoice, isAudition);
         res.setHeader("Content-Type", "audio/wav");
         res.setHeader("Content-Length", String(wav.length));
-        res.setHeader("X-TTS-Provider", "gemini-2.5-flash-tts");
+        res.setHeader("X-TTS-Provider", modelUsed);
         res.setHeader("X-TTS-Chunks", "1");
         res.setHeader("X-TTS-Cache-Hits", cacheHit ? "1" : "0");
         return res.send(wav);
+      };
+
+      if (safeProvider === "gemini") {
+        return await sendGeminiAudio();
+      }
+
+      const groqCoolingDown =
+        liveResetAtMs > Date.now() &&
+        ((liveRemainingTokens !== null && liveRemainingTokens <= 0) ||
+          (liveRemainingRequests !== null && liveRemainingRequests <= 0));
+
+      if (safeProvider === "auto" && groqCoolingDown && isGeminiConfigured()) {
+        console.warn("Groq Orpheus in active cooldown; routing straight to Gemini 3.8 Flash TTS.");
+        return await sendGeminiAudio();
       }
 
       const groq = getGroqClient();
@@ -1223,27 +1269,15 @@ Apply the requested change while keeping the speech natural to say aloud. Preser
         } catch (groqErr: any) {
           if (safeProvider === "auto" && isGeminiConfigured()) {
             console.warn(
-              "Groq Orpheus unavailable/rate-limited; falling back to Gemini 2.5 Flash TTS:",
+              "Groq Orpheus unavailable/rate-limited; falling back to Gemini 3.8 Flash TTS:",
               groqErr?.message
             );
-            const { wav, cacheHit } = await synthesizeWithGeminiTts(text, safeVoice);
-            res.setHeader("Content-Type", "audio/wav");
-            res.setHeader("Content-Length", String(wav.length));
-            res.setHeader("X-TTS-Provider", "gemini-2.5-flash-tts");
-            res.setHeader("X-TTS-Chunks", "1");
-            res.setHeader("X-TTS-Cache-Hits", cacheHit ? "1" : "0");
-            return res.send(wav);
+            return await sendGeminiAudio();
           }
           throw groqErr;
         }
       } else if (safeProvider === "auto" && isGeminiConfigured()) {
-        const { wav, cacheHit } = await synthesizeWithGeminiTts(text, safeVoice);
-        res.setHeader("Content-Type", "audio/wav");
-        res.setHeader("Content-Length", String(wav.length));
-        res.setHeader("X-TTS-Provider", "gemini-2.5-flash-tts");
-        res.setHeader("X-TTS-Chunks", "1");
-        res.setHeader("X-TTS-Cache-Hits", cacheHit ? "1" : "0");
-        return res.send(wav);
+        return await sendGeminiAudio();
       }
 
       return res.status(503).json({

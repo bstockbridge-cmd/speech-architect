@@ -222,7 +222,11 @@ export const BuildStep: React.FC<BuildStepProps> = ({
     setPlayingId(key);
 
     try {
-      const { blob } = await synthesizeSpeechAudio({ text: text.trim(), voice: 'troy' });
+      const { blob } = await synthesizeSpeechAudio({
+        text: text.trim(),
+        voice: 'troy',
+        audition: true,
+      });
       const url = URL.createObjectURL(blob);
       audioUrlRef.current = url;
       const audio = new Audio(url);

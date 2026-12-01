@@ -133,7 +133,7 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
   // Browser fallback TTS (robotic offline preview)
   const [isSpeakingBrowser, setIsSpeakingBrowser] = useState(false);
 
-  // Neural TTS Studio (Orpheus primary + Gemini 2.5 Flash TTS fallback)
+  // Neural TTS Studio (Orpheus primary + Gemini 3.8 Flash TTS fallback)
   const [orpheusVoice, setOrpheusVoice] = useState<OrpheusVoice>('troy');
   const [ttsProvider, setTtsProvider] = useState<TtsProviderPref>('auto');
   const [lastAudioProvider, setLastAudioProvider] = useState<string | null>(null);
@@ -314,6 +314,7 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
         text: targetText,
         voice: orpheusVoice,
         provider: ttsProvider,
+        audition: auditionOnly,
       });
       if (studioAudioUrl) URL.revokeObjectURL(studioAudioUrl);
       const url = URL.createObjectURL(blob);
@@ -322,23 +323,29 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
       setSynthesizedForScript(auditionOnly ? null : project.script);
 
       const usedGemini = provider.includes('gemini');
+      const geminiLabel = provider.includes('lite')
+        ? 'Gemini 3.8 Lite TTS'
+        : provider.includes('3.8')
+          ? 'Gemini 3.8 Flash TTS'
+          : 'Gemini Flash TTS';
+
       if (usedGemini && ttsProvider === 'auto') {
         setTtsNotice(
-          'Groq Orpheus was cooling down — automatically rendered in 1 call with Gemini 2.5 Flash TTS!'
+          `Groq Orpheus was cooling down — automatically rendered in 1 call with ${geminiLabel}!`
         );
       }
 
       if (auditionOnly) {
         onNotify(
           'success',
-          `Auditioned "${orpheusVoice}" via ${usedGemini ? 'Gemini 2.5 TTS' : 'Groq Orpheus'}!`
+          `Auditioned "${orpheusVoice}" via ${usedGemini ? geminiLabel : 'Groq Orpheus'}!`
         );
       } else if (usedGemini) {
         onNotify(
           'success',
           cacheHits > 0
-            ? 'Gemini 2.5 Flash TTS ready (reused from cache)!'
-            : 'Generated full speech in 1 call with Gemini 2.5 Flash TTS!'
+            ? `${geminiLabel} ready (reused from cache)!`
+            : `Generated full speech in 1 call with ${geminiLabel}!`
         );
       } else if (cacheHits > 0 && totalChunks > 0) {
         onNotify(
@@ -521,11 +528,11 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
               value={ttsProvider}
               onChange={(e) => setTtsProvider(e.target.value as TtsProviderPref)}
               className="bg-zinc-950 border border-zinc-800 rounded-xl px-2.5 py-1.5 text-xs text-zinc-300 focus:outline-none"
-              title="Auto uses Groq Orpheus first and seamlessly switches to Gemini 2.5 Flash TTS (1-call) if Groq hits rate limits"
+              title="Auto uses Groq Orpheus first and seamlessly switches to Gemini 3.8 Flash TTS (1-call) if Groq hits rate limits"
               aria-label="Voice engine mode"
             >
-              <option value="auto">Auto (Orpheus → Gemini fallback)</option>
-              <option value="gemini">Gemini 2.5 TTS (1-call)</option>
+              <option value="auto">Auto (Orpheus → Gemini 3.8)</option>
+              <option value="gemini">Gemini 3.8 TTS (1-call)</option>
               <option value="groq">Groq Orpheus Only</option>
             </select>
             <button
@@ -581,7 +588,13 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
                         : 'bg-amber-400/15 border-amber-400/35 text-amber-300'
                     }`}
                   >
-                    {lastAudioProvider.includes('gemini') ? 'Gemini 2.5 TTS' : 'Groq Orpheus'}
+                    {lastAudioProvider.includes('gemini')
+                      ? lastAudioProvider.includes('lite')
+                        ? 'Gemini 3.8 Lite TTS'
+                        : lastAudioProvider.includes('3.8')
+                          ? 'Gemini 3.8 TTS'
+                          : 'Gemini TTS'
+                      : 'Groq Orpheus'}
                   </span>
                 )}
                 <audio

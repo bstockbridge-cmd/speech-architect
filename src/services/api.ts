@@ -112,6 +112,7 @@ export async function synthesizeSpeechAudio(params: {
   text: string;
   voice: OrpheusVoice;
   provider?: TtsProviderPref;
+  audition?: boolean;
 }): Promise<{ blob: Blob; totalChunks: number; cacheHits: number; provider: string }> {
   const response = await fetch('/api/tts', {
     method: 'POST',
