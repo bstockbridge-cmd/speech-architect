@@ -50,7 +50,10 @@ const REFINE_PRESETS = [
   { label: 'Simplify Jargon', instruction: 'Replace any academic or technical jargon with plain, vivid everyday language.' },
 ];
 
-export function renderTextWithCues(text: string): React.ReactNode {
+export function renderTextWithCues(
+  text: string,
+  onPlaceholderClick?: (tag: string) => void
+): React.ReactNode {
   const parts = text.split(/(\[[^\]]+\])/g);
   return parts.map((part, idx) => {
     if (!part.startsWith('[') || !part.endsWith(']')) {
@@ -85,6 +88,19 @@ export function renderTextWithCues(text: string): React.ReactNode {
         >
           {upper}
         </span>
+      );
+    }
+    if (onPlaceholderClick) {
+      return (
+        <button
+          key={idx}
+          type="button"
+          onClick={() => onPlaceholderClick(part)}
+          className="inline-block mx-1 px-2 py-0.5 rounded-md bg-rose-500/20 hover:bg-rose-500/35 border border-dashed border-rose-400/60 text-rose-200 text-xs font-semibold align-middle cursor-pointer transition-colors"
+          title="Click to replace this placeholder with your real fact or number"
+        >
+          {part}
+        </button>
       );
     }
     return (
@@ -124,6 +140,7 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
 
   const [copied, setCopied] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+  const [scriptQuickFill, setScriptQuickFill] = useState<{ tag: string; value: string } | null>(null);
 
   const supportsSpeechSynthesis = typeof window !== 'undefined' && 'speechSynthesis' in window;
 
@@ -499,13 +516,66 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
       {(() => {
         const scriptPlaceholders = extractDataPlaceholders(project.script);
         if (scriptPlaceholders.length === 0) return null;
+        const applyScriptReplace = () => {
+          if (!scriptQuickFill || !scriptQuickFill.value.trim()) return;
+          const next = project.script.split(scriptQuickFill.tag).join(scriptQuickFill.value.trim());
+          onUpdateProject({ script: next });
+          onNotify('success', `Replaced ${scriptQuickFill.tag}`);
+          setScriptQuickFill(null);
+        };
         return (
-          <div className="p-3.5 bg-rose-500/10 border border-rose-500/30 rounded-xl text-xs text-rose-200 flex items-start gap-2.5">
-            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-            <div>
-              <strong className="text-rose-300">Unfilled data placeholders:</strong>{' '}
-              Replace {scriptPlaceholders.join(', ')} with your verified numbers or sources before rehearsing.
+          <div className="p-3.5 bg-rose-500/10 border border-rose-500/30 rounded-xl text-xs text-rose-200 space-y-2">
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <div className="flex flex-wrap items-center gap-1.5">
+                <strong className="text-rose-300 mr-1">Click a placeholder to fill it in:</strong>
+                {scriptPlaceholders.map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => setScriptQuickFill({ tag, value: '' })}
+                    className="px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/35 border border-dashed border-rose-400/60 text-rose-200 font-semibold cursor-pointer transition-colors"
+                  >
+                    {tag}
+                  </button>
+                ))}
+              </div>
             </div>
+            {scriptQuickFill && (
+              <div className="flex flex-wrap items-center gap-2 pl-6">
+                <span className="text-rose-300 font-semibold">Replace {scriptQuickFill.tag}:</span>
+                <input
+                  autoFocus
+                  type="text"
+                  value={scriptQuickFill.value}
+                  onChange={(e) => setScriptQuickFill({ ...scriptQuickFill, value: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      applyScriptReplace();
+                    } else if (e.key === 'Escape') {
+                      setScriptQuickFill(null);
+                    }
+                  }}
+                  placeholder="Type verified number or source..."
+                  className="flex-1 min-w-[160px] bg-zinc-950 border border-rose-400/40 rounded-lg px-2.5 py-1 text-xs text-zinc-100 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={applyScriptReplace}
+                  className="px-3 py-1 rounded-lg bg-amber-400 text-amber-950 font-bold text-xs cursor-pointer"
+                >
+                  Replace All
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScriptQuickFill(null)}
+                  className="px-2 py-1 rounded-lg bg-zinc-800 text-zinc-300 text-xs cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
           </div>
         );
       })()}
@@ -534,7 +604,7 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
         ) : (
           <div className="min-h-[340px] bg-zinc-950 border border-zinc-800 rounded-xl p-6 text-zinc-100 text-lg leading-loose whitespace-pre-wrap">
             {project.script.trim() ? (
-              renderTextWithCues(project.script)
+              renderTextWithCues(project.script, (tag) => setScriptQuickFill({ tag, value: '' }))
             ) : (
               <span className="text-zinc-500 text-sm">No script yet—switch to Edit or click Generate Full Script.</span>
             )}

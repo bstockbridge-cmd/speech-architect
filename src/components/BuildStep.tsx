@@ -49,10 +49,29 @@ const CLARITY_OPTIONS: Array<{ value: BenefitClarity; label: string; hint: strin
   { value: 'Massive Return', label: 'Bold Return', hint: 'Big payoff' },
 ];
 
-function renderHighlightedPlaceholders(text: string): React.ReactNode {
+function renderHighlightedPlaceholders(
+  text: string,
+  onPlaceholderClick?: (tag: string) => void
+): React.ReactNode {
   const parts = text.split(/(\[[^\]]+\])/g);
   return parts.map((part, idx) => {
     if (part.startsWith('[') && part.endsWith(']')) {
+      if (onPlaceholderClick) {
+        return (
+          <button
+            key={idx}
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onPlaceholderClick(part);
+            }}
+            title="Click to fill in this placeholder"
+            className="inline-block mx-0.5 px-1.5 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/35 border border-dashed border-rose-400/60 text-rose-200 text-xs font-semibold align-baseline cursor-pointer transition-colors"
+          >
+            {part}
+          </button>
+        );
+      }
       return (
         <span
           key={idx}
@@ -80,6 +99,7 @@ export const BuildStep: React.FC<BuildStepProps> = ({
   const activeStep = steps.find((s) => s.id === selectedStepId) || steps[0];
 
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [inlineEditCardId, setInlineEditCardId] = useState<string | null>(null);
   const [originalDraft, setOriginalDraft] = useState('');
   const [persuasiveAlternative, setPersuasiveAlternative] = useState('');
   const [boldPromise, setBoldPromise] = useState('');
@@ -94,6 +114,13 @@ export const BuildStep: React.FC<BuildStepProps> = ({
   const [coachingTip, setCoachingTip] = useState('');
   const [generatedOptions, setGeneratedOptions] = useState<PersuasionOption[] | null>(null);
   const [filterMode, setFilterMode] = useState<'all' | 'selected'>('all');
+
+  // Click-to-fill placeholder state
+  const [quickFill, setQuickFill] = useState<{
+    target: 'banner' | string;
+    tag: string;
+    value: string;
+  } | null>(null);
 
   // Quick Voice Preview State
   const [playingId, setPlayingId] = useState<string | null>(null);
@@ -119,6 +146,16 @@ export const BuildStep: React.FC<BuildStepProps> = ({
     return () => stopPreviewAudio();
   }, []);
 
+  const syncEditingElement = useCallback(
+    (targetId: string, patch: Partial<SpeechElement>) => {
+      const updated = project.elements.map((el) =>
+        el.id === targetId ? { ...el, ...patch } : el
+      );
+      onUpdateProject({ elements: updated });
+    },
+    [project.elements, onUpdateProject]
+  );
+
   const loadBlockIntoEditor = useCallback((el: SpeechElement) => {
     setEditingId(el.id);
     setSelectedStepId(el.stepId);
@@ -136,6 +173,7 @@ export const BuildStep: React.FC<BuildStepProps> = ({
 
   const openBlankAddMode = useCallback((stepId: string) => {
     setEditingId(null);
+    setInlineEditCardId(null);
     setSelectedStepId(stepId);
     setOriginalDraft('');
     setPersuasiveAlternative('');
@@ -151,6 +189,7 @@ export const BuildStep: React.FC<BuildStepProps> = ({
 
   const selectStep = useCallback(
     (stepId: string) => {
+      setInlineEditCardId(null);
       const existing = project.elements.find((e) => e.stepId === stepId);
       if (existing) {
         loadBlockIntoEditor(existing);
@@ -161,7 +200,6 @@ export const BuildStep: React.FC<BuildStepProps> = ({
     [project.elements, loadBlockIntoEditor, openBlankAddMode]
   );
 
-  // When project or framework changes (including initial mount), auto-load first existing block so users never see an unexplained blank form next to a populated outline
   useEffect(() => {
     const firstStep = steps[0];
     const matchForFirst = project.elements.find((e) => e.stepId === firstStep.id);
@@ -218,12 +256,24 @@ export const BuildStep: React.FC<BuildStepProps> = ({
       optionsList[0];
 
     if (!match) return;
+    const nextAlt = !pinAlternative ? match.persuasiveAlternative : persuasiveAlternative;
+    const nextPromise = !pinPromise ? match.boldPromise : boldPromise;
+
     if (!pinAlternative) setPersuasiveAlternative(match.persuasiveAlternative);
     if (!pinPromise) setBoldPromise(match.boldPromise);
+
+    if (editingId) {
+      syncEditingElement(editingId, {
+        agitationLevel: nextAgitation,
+        benefitClarity: nextClarity,
+        persuasiveAlternative: nextAlt,
+        boldPromise: nextPromise,
+      });
+    }
   };
 
   const handlePersuade = async () => {
-    const seedDraft = (originalDraft.trim() || persuasiveAlternative.trim());
+    const seedDraft = originalDraft.trim() || persuasiveAlternative.trim();
     if (!seedDraft) return;
     if (!originalDraft.trim()) {
       setOriginalDraft(seedDraft);
@@ -261,6 +311,32 @@ export const BuildStep: React.FC<BuildStepProps> = ({
     }
   };
 
+  const handleApplyQuickFill = () => {
+    if (!quickFill || !quickFill.value.trim()) return;
+    const replacement = quickFill.value.trim();
+
+    const updated = project.elements.map((el) => {
+      if (quickFill.target !== 'banner' && el.id !== quickFill.target) {
+        return el;
+      }
+      const nextAlt = el.persuasiveAlternative.split(quickFill.tag).join(replacement);
+      const nextPromise = el.boldPromise.split(quickFill.tag).join(replacement);
+      if (editingId === el.id) {
+        setPersuasiveAlternative(nextAlt);
+        setBoldPromise(nextPromise);
+      }
+      return {
+        ...el,
+        persuasiveAlternative: nextAlt,
+        boldPromise: nextPromise,
+      };
+    });
+
+    onUpdateProject({ elements: updated });
+    onNotify('success', `Replaced ${quickFill.tag} with "${replacement}"`);
+    setQuickFill(null);
+  };
+
   const handleSaveBlock = (e: React.FormEvent) => {
     e.preventDefault();
     if (!originalDraft.trim() && !persuasiveAlternative.trim()) return;
@@ -283,8 +359,17 @@ export const BuildStep: React.FC<BuildStepProps> = ({
             }
           : el
       );
-      onUpdateProject({ elements: sortElementsByFramework(updated, project.frameworkId) });
-      onNotify('success', `Saved changes to "${activeStep.shortLabel}".`);
+      const sorted = sortElementsByFramework(updated, project.frameworkId);
+      onUpdateProject({ elements: sorted });
+
+      const currentIdx = steps.findIndex((s) => s.id === activeStep.id);
+      const nextStep = steps[currentIdx + 1];
+      if (nextStep) {
+        selectStep(nextStep.id);
+        onNotify('success', `Saved "${activeStep.shortLabel}" → moved to ${nextStep.label}`);
+      } else {
+        onNotify('success', `Saved "${activeStep.shortLabel}" — all sections ready!`);
+      }
     } else {
       const newEl: SpeechElement = {
         id: `el-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -324,6 +409,7 @@ export const BuildStep: React.FC<BuildStepProps> = ({
   const handleDeleteBlock = (id: string) => {
     const remaining = project.elements.filter((el) => el.id !== id);
     onUpdateProject({ elements: remaining });
+    if (inlineEditCardId === id) setInlineEditCardId(null);
     if (editingId === id) {
       const anotherForStep = remaining.find((el) => el.stepId === activeStep.id);
       if (anotherForStep) {
@@ -423,17 +509,21 @@ export const BuildStep: React.FC<BuildStepProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left Column: Guided Block Composer */}
         <div className="lg:col-span-5 bg-zinc-900/50 border border-zinc-800/80 rounded-2xl p-6 shadow-lg">
-          {/* Unmistakable Mode Banner */}
           <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-            <span
-              className={`text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full border ${
-                editingId
-                  ? 'bg-sky-500/15 border-sky-400/40 text-sky-300'
-                  : 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
-              }`}
-            >
-              {editingId ? 'Editing Existing Block' : 'Adding New Block'}
-            </span>
+            <div className="flex items-center gap-2">
+              <span
+                className={`text-[10px] font-bold uppercase tracking-wider px-2.5 py-1 rounded-full border ${
+                  editingId
+                    ? 'bg-sky-500/15 border-sky-400/40 text-sky-300'
+                    : 'bg-emerald-500/15 border-emerald-400/40 text-emerald-300'
+                }`}
+              >
+                {editingId ? 'Editing Existing Block' : 'Adding New Block'}
+              </span>
+              {editingId && (
+                <span className="text-[11px] text-emerald-400 font-medium">Auto-saved ✓</span>
+              )}
+            </div>
 
             {editingId ? (
               <button
@@ -480,7 +570,11 @@ export const BuildStep: React.FC<BuildStepProps> = ({
                   className="w-full bg-zinc-950 border border-zinc-800 rounded-xl pl-3.5 pr-28 py-2.5 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-amber-400/50 resize-none"
                   placeholder={activeStep.placeholder}
                   value={originalDraft}
-                  onChange={(e) => setOriginalDraft(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setOriginalDraft(val);
+                    if (editingId) syncEditingElement(editingId, { originalDraft: val });
+                  }}
                 />
                 <button
                   type="button"
@@ -538,7 +632,11 @@ export const BuildStep: React.FC<BuildStepProps> = ({
                         type="button"
                         onClick={() => {
                           setAgitationLevel(opt.value);
-                          applyTuningCombination(opt.value, benefitClarity, generatedOptions);
+                          if (generatedOptions) {
+                            applyTuningCombination(opt.value, benefitClarity, generatedOptions);
+                          } else if (editingId) {
+                            syncEditingElement(editingId, { agitationLevel: opt.value });
+                          }
                         }}
                         className={`px-2 py-1.5 rounded-lg border text-center transition-colors cursor-pointer ${
                           active
@@ -565,7 +663,11 @@ export const BuildStep: React.FC<BuildStepProps> = ({
                         type="button"
                         onClick={() => {
                           setBenefitClarity(opt.value);
-                          applyTuningCombination(agitationLevel, opt.value, generatedOptions);
+                          if (generatedOptions) {
+                            applyTuningCombination(agitationLevel, opt.value, generatedOptions);
+                          } else if (editingId) {
+                            syncEditingElement(editingId, { benefitClarity: opt.value });
+                          }
                         }}
                         className={`px-2 py-1.5 rounded-lg border text-center transition-colors cursor-pointer ${
                           active
@@ -621,7 +723,11 @@ export const BuildStep: React.FC<BuildStepProps> = ({
                 className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 py-2.5 text-sm text-zinc-100 placeholder-zinc-600 focus:outline-none focus:border-amber-400/50 resize-none"
                 placeholder="Click 'Enhance' above to generate a natural spoken line, or write your own..."
                 value={persuasiveAlternative}
-                onChange={(e) => setPersuasiveAlternative(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setPersuasiveAlternative(val);
+                  if (editingId) syncEditingElement(editingId, { persuasiveAlternative: val });
+                }}
               />
             </div>
 
@@ -648,7 +754,11 @@ export const BuildStep: React.FC<BuildStepProps> = ({
                 className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3.5 py-2 text-sm text-zinc-200 placeholder-zinc-600 focus:outline-none focus:border-amber-400/50 resize-none"
                 placeholder="What specific proof, benefit, or guarantee backs this up?"
                 value={boldPromise}
-                onChange={(e) => setBoldPromise(e.target.value)}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setBoldPromise(val);
+                  if (editingId) syncEditingElement(editingId, { boldPromise: val });
+                }}
               />
             </div>
 
@@ -657,7 +767,7 @@ export const BuildStep: React.FC<BuildStepProps> = ({
               disabled={!originalDraft.trim() && !persuasiveAlternative.trim()}
               className="w-full py-3 bg-amber-400 hover:bg-amber-500 disabled:opacity-40 text-amber-950 rounded-xl font-bold transition-colors shadow-[0_0_15px_rgba(251,191,36,0.12)] cursor-pointer text-sm"
             >
-              {editingId ? 'Save Changes to Outline' : `Add to ${activeStep.shortLabel}`}
+              {editingId ? 'Done — Move to Next Section →' : `Add to ${activeStep.shortLabel}`}
             </button>
           </form>
         </div>
@@ -671,7 +781,7 @@ export const BuildStep: React.FC<BuildStepProps> = ({
                 Your Speech Outline ({project.elements.length})
               </h3>
               <p className="text-xs text-zinc-400">
-                Click any card to edit it on the left. Blocks stay in speaking order.
+                Click any <span className="text-rose-300">[placeholder]</span> to fill it in, click pencil/double-click to edit inline, or click a card to tune on the left.
               </p>
             </div>
 
@@ -698,9 +808,56 @@ export const BuildStep: React.FC<BuildStepProps> = ({
           </div>
 
           {outlinePlaceholders.length > 0 && (
-            <div className="mb-3 p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl text-xs text-rose-200 shrink-0">
-              <strong className="text-rose-300">Fill in your own numbers before presenting:</strong>{' '}
-              {outlinePlaceholders.join(', ')}
+            <div className="mb-3 p-3 bg-rose-500/10 border border-rose-500/30 rounded-xl text-xs text-rose-200 shrink-0 space-y-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <strong className="text-rose-300 mr-1">Click a placeholder to fill it in:</strong>
+                {outlinePlaceholders.map((tag) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => setQuickFill({ target: 'banner', tag, value: '' })}
+                    className="px-2 py-0.5 rounded bg-rose-500/20 hover:bg-rose-500/35 border border-dashed border-rose-400/60 text-rose-200 font-semibold cursor-pointer transition-colors"
+                  >
+                    {tag}
+                  </button>
+                ))}
+              </div>
+
+              {quickFill?.target === 'banner' && (
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <span className="text-rose-300 font-semibold">Replace {quickFill.tag}:</span>
+                  <input
+                    autoFocus
+                    type="text"
+                    value={quickFill.value}
+                    onChange={(e) => setQuickFill({ ...quickFill, value: e.target.value })}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleApplyQuickFill();
+                      } else if (e.key === 'Escape') {
+                        setQuickFill(null);
+                      }
+                    }}
+                    placeholder="Type real number or fact..."
+                    className="flex-1 min-w-[160px] bg-zinc-950 border border-rose-400/40 rounded-lg px-2.5 py-1 text-xs text-zinc-100 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleApplyQuickFill}
+                    className="px-3 py-1 rounded-lg bg-amber-400 text-amber-950 font-bold text-xs cursor-pointer"
+                  >
+                    Apply
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setQuickFill(null)}
+                    className="px-2 py-1 rounded-lg bg-zinc-800 text-zinc-300 text-xs cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -721,6 +878,7 @@ export const BuildStep: React.FC<BuildStepProps> = ({
               visibleElements.map((el) => {
                 const fullIndex = project.elements.findIndex((item) => item.id === el.id);
                 const isEditingThis = editingId === el.id;
+                const isInlineEditing = inlineEditCardId === el.id;
                 const isPlayingThis = playingId === el.id;
 
                 return (
@@ -784,9 +942,16 @@ export const BuildStep: React.FC<BuildStepProps> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() => loadBlockIntoEditor(el)}
-                          className="p-1.5 text-zinc-500 hover:text-amber-400 rounded-lg hover:bg-zinc-900 cursor-pointer"
-                          title="Edit block"
+                          onClick={() => {
+                            loadBlockIntoEditor(el);
+                            setInlineEditCardId((curr) => (curr === el.id ? null : el.id));
+                          }}
+                          className={`p-1.5 rounded-lg hover:bg-zinc-900 cursor-pointer ${
+                            isInlineEditing
+                              ? 'text-amber-400 bg-amber-400/10'
+                              : 'text-zinc-500 hover:text-amber-400'
+                          }`}
+                          title={isInlineEditing ? 'Finish inline edit' : 'Edit text directly on this card'}
                         >
                           <Edit3 className="w-3.5 h-3.5" />
                         </button>
@@ -801,25 +966,130 @@ export const BuildStep: React.FC<BuildStepProps> = ({
                       </div>
                     </div>
 
-                    <p className="text-zinc-100 font-medium text-sm sm:text-base leading-relaxed mb-2">
-                      “{renderHighlightedPlaceholders(el.persuasiveAlternative)}”
-                    </p>
+                    {isInlineEditing ? (
+                      <div
+                        className="space-y-2.5 mb-2"
+                        onClick={(ev) => ev.stopPropagation()}
+                      >
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase tracking-wider text-amber-400 mb-1">
+                            Spoken Line (Auto-saves as you type)
+                          </label>
+                          <textarea
+                            autoFocus
+                            rows={3}
+                            value={el.persuasiveAlternative}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setPersuasiveAlternative(val);
+                              syncEditingElement(el.id, { persuasiveAlternative: val });
+                            }}
+                            className="w-full bg-zinc-900 border border-amber-400/40 rounded-xl p-2.5 text-sm text-zinc-100 focus:outline-none resize-y"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[10px] font-bold uppercase tracking-wider text-zinc-400 mb-1">
+                            Takeaway / Bold Promise
+                          </label>
+                          <textarea
+                            rows={2}
+                            value={el.boldPromise}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setBoldPromise(val);
+                              syncEditingElement(el.id, { boldPromise: val });
+                            }}
+                            placeholder="Optional takeaway or promise..."
+                            className="w-full bg-zinc-900 border border-zinc-700 rounded-xl p-2.5 text-xs text-zinc-200 focus:outline-none resize-y"
+                          />
+                        </div>
+                        <div className="flex justify-end">
+                          <button
+                            type="button"
+                            onClick={() => setInlineEditCardId(null)}
+                            className="px-3 py-1 rounded-lg bg-amber-400 text-amber-950 font-bold text-xs cursor-pointer"
+                          >
+                            Done Editing
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <p
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            loadBlockIntoEditor(el);
+                            setInlineEditCardId(el.id);
+                          }}
+                          title="Double-click to edit text right here"
+                          className="text-zinc-100 font-medium text-sm sm:text-base leading-relaxed mb-2"
+                        >
+                          “{renderHighlightedPlaceholders(el.persuasiveAlternative, (tag) =>
+                            setQuickFill({ target: el.id, tag, value: '' })
+                          )}”
+                        </p>
 
-                    {el.originalDraft && el.originalDraft !== el.persuasiveAlternative && (
-                      <p className="text-xs text-zinc-500 mb-2">
-                        <span className="uppercase font-semibold tracking-wider text-zinc-600 mr-1.5">
-                          From rough draft:
-                        </span>
-                        {el.originalDraft}
-                      </p>
+                        {el.originalDraft && el.originalDraft !== el.persuasiveAlternative && (
+                          <p className="text-xs text-zinc-500 mb-2">
+                            <span className="uppercase font-semibold tracking-wider text-zinc-600 mr-1.5">
+                              From rough draft:
+                            </span>
+                            {el.originalDraft}
+                          </p>
+                        )}
+
+                        {el.boldPromise && (
+                          <div className="mt-2 bg-zinc-900/70 rounded-xl px-3 py-2 border border-zinc-800/80 text-xs text-zinc-300">
+                            <span className="text-amber-400/90 font-bold uppercase tracking-wider mr-1.5">
+                              Takeaway:
+                            </span>
+                            {renderHighlightedPlaceholders(el.boldPromise, (tag) =>
+                              setQuickFill({ target: el.id, tag, value: '' })
+                            )}
+                          </div>
+                        )}
+                      </>
                     )}
 
-                    {el.boldPromise && (
-                      <div className="mt-2 bg-zinc-900/70 rounded-xl px-3 py-2 border border-zinc-800/80 text-xs text-zinc-300">
-                        <span className="text-amber-400/90 font-bold uppercase tracking-wider mr-1.5">
-                          Takeaway:
+                    {/* Per-Card Inline Quick-Fill for Placeholders */}
+                    {quickFill?.target === el.id && (
+                      <div
+                        onClick={(ev) => ev.stopPropagation()}
+                        className="mt-3 p-2.5 rounded-xl bg-rose-500/10 border border-rose-500/30 flex flex-wrap items-center gap-2"
+                      >
+                        <span className="text-xs text-rose-200 font-semibold">
+                          Fill {quickFill.tag}:
                         </span>
-                        {renderHighlightedPlaceholders(el.boldPromise)}
+                        <input
+                          autoFocus
+                          type="text"
+                          value={quickFill.value}
+                          onChange={(e) => setQuickFill({ ...quickFill, value: e.target.value })}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleApplyQuickFill();
+                            } else if (e.key === 'Escape') {
+                              setQuickFill(null);
+                            }
+                          }}
+                          placeholder="Type real stat or fact..."
+                          className="flex-1 min-w-[140px] bg-zinc-950 border border-rose-400/40 rounded-lg px-2.5 py-1 text-xs text-zinc-100 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleApplyQuickFill}
+                          className="px-3 py-1 rounded-lg bg-amber-400 text-amber-950 font-bold text-xs cursor-pointer"
+                        >
+                          Apply
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setQuickFill(null)}
+                          className="px-2 py-1 rounded-lg bg-zinc-800 text-zinc-300 text-xs cursor-pointer"
+                        >
+                          Cancel
+                        </button>
                       </div>
                     )}
                   </div>
