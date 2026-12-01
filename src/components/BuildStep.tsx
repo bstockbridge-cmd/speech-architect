@@ -232,6 +232,7 @@ export const BuildStep: React.FC<BuildStepProps> = ({
       await audio.play();
     } catch {
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+        onNotify('info', 'Playing offline browser voice (Orpheus unavailable).');
         const u = new SpeechSynthesisUtterance(text.trim());
         u.onend = () => setPlayingId(null);
         u.onerror = () => setPlayingId(null);

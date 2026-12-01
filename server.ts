@@ -59,6 +59,12 @@ function stripThinkTags(text: string): string {
   return text.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
 }
 
+function normalizeCueSpacing(text: string): string {
+  return text
+    .replace(/([^\s(\["'])(\[(?:PAUSE|EMPHASIS|SLOW DOWN|BREATHE|SMILE)\])/gi, "$1 $2")
+    .replace(/(\[(?:PAUSE|EMPHASIS|SLOW DOWN|BREATHE|SMILE)\])([^\s.,!?;:)\]"'\n])/gi, "$1 $2");
+}
+
 function extractJson<T>(rawText: string): T {
   const cleaned = stripThinkTags(rawText)
     .replace(/```json/gi, "")
@@ -750,9 +756,11 @@ ${cuesInstruction}
         temperature: 0.7,
       });
 
-      const script = stripThinkTags(content)
-        .replace(/```[\s\S]*?```/g, (m) => m.replace(/```/g, ""))
-        .trim();
+      const script = normalizeCueSpacing(
+        stripThinkTags(content)
+          .replace(/```[\s\S]*?```/g, (m) => m.replace(/```/g, ""))
+          .trim()
+      );
       res.json({ script });
     } catch (error: any) {
       handleAiError(res, error, "Error building script:");
@@ -805,7 +813,7 @@ Apply the requested change while keeping the speech natural to say aloud. Preser
         temperature: 0.65,
       });
 
-      res.json({ script: stripThinkTags(content).trim() });
+      res.json({ script: normalizeCueSpacing(stripThinkTags(content).trim()) });
     } catch (error: any) {
       handleAiError(res, error, "Error refining script:");
     }

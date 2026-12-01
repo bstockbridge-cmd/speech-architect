@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   FileText,
   Sparkles,
@@ -129,20 +129,28 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
   const [viewMode, setViewMode] = useState<'edit' | 'reading'>('edit');
   const [wpm, setWpm] = useState<number>(140);
 
-  // Browser fallback TTS
-  const [ttsRate, setTtsRate] = useState<number>(1.0);
+  // Browser fallback TTS (robotic offline preview)
   const [isSpeakingBrowser, setIsSpeakingBrowser] = useState(false);
 
   // Orpheus Neural TTS Studio
   const [orpheusVoice, setOrpheusVoice] = useState<OrpheusVoice>('troy');
   const [isSynthesizing, setIsSynthesizing] = useState(false);
   const [studioAudioUrl, setStudioAudioUrl] = useState<string | null>(null);
+  const [studioPlaybackRate, setStudioPlaybackRate] = useState<number>(1.0);
+  const [synthesizedForScript, setSynthesizedForScript] = useState<string | null>(null);
+  const studioAudioRef = useRef<HTMLAudioElement | null>(null);
 
   const [copied, setCopied] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
   const [scriptQuickFill, setScriptQuickFill] = useState<{ tag: string; value: string } | null>(null);
 
   const supportsSpeechSynthesis = typeof window !== 'undefined' && 'speechSynthesis' in window;
+
+  useEffect(() => {
+    if (studioAudioRef.current) {
+      studioAudioRef.current.playbackRate = studioPlaybackRate;
+    }
+  }, [studioPlaybackRate, studioAudioUrl]);
 
   useEffect(() => {
     return () => {
@@ -256,7 +264,7 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
 
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(stripDeliveryCues(project.script));
-    utterance.rate = ttsRate;
+    utterance.rate = 1.0;
     utterance.onend = () => setIsSpeakingBrowser(false);
     utterance.onerror = () => setIsSpeakingBrowser(false);
     setIsSpeakingBrowser(true);
@@ -276,11 +284,12 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
       if (studioAudioUrl) URL.revokeObjectURL(studioAudioUrl);
       const url = URL.createObjectURL(wavBlob);
       setStudioAudioUrl(url);
+      setSynthesizedForScript(project.script);
       onNotify('success', `Generated Orpheus neural audio (${orpheusVoice})!`);
     } catch (err: any) {
       const msg = err?.message || 'Orpheus Studio Audio unavailable.';
       if (err?.fallbackToBrowser) {
-        onNotify('info', `${msg} — use Browser Voice below instead.`);
+        onNotify('info', `${msg} — use Browser Draft Voice instead.`);
       } else {
         onNotify('error', msg);
       }
@@ -350,7 +359,7 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
 
         {/* Live Timing & View Bar */}
         <div className="grid grid-cols-1 md:grid-cols-12 gap-3 pt-3 border-t border-zinc-800/80 items-center">
-          <div className="md:col-span-7 flex flex-wrap items-center gap-2.5">
+          <div className="md:col-span-8 flex flex-wrap items-center gap-2.5">
             <span className="px-3 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 text-xs text-zinc-200 font-medium">
               <strong className="text-amber-400">{wordCount}</strong> spoken words
             </span>
@@ -361,47 +370,25 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
             <span className={`px-2.5 py-1 rounded-lg border text-xs font-semibold ${pacingStatus.color}`}>
               {pacingStatus.label}
             </span>
-            <select
-              value={wpm}
-              onChange={(e) => setWpm(Number(e.target.value))}
-              className="bg-zinc-950 border border-zinc-800 rounded-lg px-2.5 py-1.5 text-xs text-zinc-300 focus:outline-none"
-              aria-label="Speaking pace"
+            <label
+              className="flex items-center gap-1.5 bg-zinc-950 border border-zinc-800 rounded-lg px-2.5 py-1 text-xs text-zinc-400"
+              title="Adjusts the estimated live speaking duration above — does not change audio playback speed"
             >
-              <option value={120}>120 WPM (Slow)</option>
-              <option value={140}>140 WPM (Ideal)</option>
-              <option value={160}>160 WPM (Brisk)</option>
-            </select>
+              <span>Reading-time est.:</span>
+              <select
+                value={wpm}
+                onChange={(e) => setWpm(Number(e.target.value))}
+                className="bg-transparent text-zinc-200 font-medium focus:outline-none cursor-pointer"
+                aria-label="Reading-time pace estimate"
+              >
+                <option value={120} className="bg-zinc-900">120 WPM (Slow)</option>
+                <option value={140} className="bg-zinc-900">140 WPM (Normal)</option>
+                <option value={160} className="bg-zinc-900">160 WPM (Fast)</option>
+              </select>
+            </label>
           </div>
 
-          <div className="md:col-span-5 flex flex-wrap items-center justify-start md:justify-end gap-2">
-            {supportsSpeechSynthesis && (
-              <div className="flex items-center gap-1 bg-zinc-950 border border-zinc-800 rounded-xl p-1">
-                <button
-                  type="button"
-                  onClick={handleToggleBrowserTts}
-                  disabled={!project.script.trim()}
-                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer disabled:opacity-40 ${
-                    isSpeakingBrowser
-                      ? 'bg-red-500/20 text-red-300'
-                      : 'text-zinc-200 hover:bg-zinc-800'
-                  }`}
-                >
-                  {isSpeakingBrowser ? <Square className="w-3.5 h-3.5" /> : <Volume2 className="w-3.5 h-3.5 text-zinc-400" />}
-                  {isSpeakingBrowser ? 'Stop' : 'Quick Voice'}
-                </button>
-                <select
-                  value={ttsRate}
-                  onChange={(e) => setTtsRate(Number(e.target.value))}
-                  className="bg-transparent text-[11px] text-zinc-400 pr-1.5 focus:outline-none"
-                  aria-label="Audio playback speed"
-                >
-                  <option value={0.85} className="bg-zinc-900">0.85x</option>
-                  <option value={1.0} className="bg-zinc-900">1.0x</option>
-                  <option value={1.15} className="bg-zinc-900">1.15x</option>
-                </select>
-              </div>
-            )}
-
+          <div className="md:col-span-4 flex flex-wrap items-center justify-start md:justify-end gap-2">
             <div className="flex items-center bg-zinc-950 border border-zinc-800 rounded-xl p-1 text-xs">
               <button
                 type="button"
@@ -446,7 +433,7 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
         </div>
 
         {/* Orpheus Neural Voice Studio Bar */}
-        <div className="pt-3 border-t border-zinc-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="pt-3 border-t border-zinc-800/80 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
             <span className="text-xs font-semibold text-amber-400 flex items-center gap-1.5">
               <AudioLines className="w-4 h-4" />
@@ -474,23 +461,80 @@ export const ScriptStep: React.FC<ScriptStepProps> = ({
               ) : (
                 <Sparkles className="w-3.5 h-3.5" />
               )}
-              {isSynthesizing ? 'Synthesizing Audio...' : 'Generate Studio Audio'}
+              {isSynthesizing
+                ? 'Synthesizing Audio...'
+                : studioAudioUrl
+                  ? 'Regenerate Studio Audio'
+                  : 'Generate Studio Audio'}
             </button>
+
+            {studioAudioUrl && synthesizedForScript !== null && synthesizedForScript !== project.script && (
+              <span className="text-[11px] px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/30 text-amber-300 font-medium">
+                Script edited — regenerate audio
+              </span>
+            )}
           </div>
 
-          {studioAudioUrl && (
-            <div className="flex items-center gap-2">
-              <audio controls src={studioAudioUrl} className="h-8 max-w-[260px]" />
-              <a
-                href={studioAudioUrl}
-                download={`${(project.title || 'speech').toLowerCase().replace(/[^a-z0-9]+/g, '-')}-orpheus.wav`}
-                className="px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-amber-400/40 text-xs text-zinc-200 flex items-center gap-1"
+          <div className="flex flex-wrap items-center gap-2.5 justify-between xl:justify-end">
+            {studioAudioUrl && (
+              <div className="flex flex-wrap items-center gap-2">
+                <audio
+                  ref={studioAudioRef}
+                  controls
+                  src={studioAudioUrl}
+                  className="h-8 max-w-[240px]"
+                />
+                <div
+                  className="flex items-center bg-zinc-950 border border-zinc-800 rounded-lg p-0.5 text-[11px]"
+                  title="Orpheus audio playback speed"
+                >
+                  {[0.85, 1.0, 1.15].map((rate) => (
+                    <button
+                      key={rate}
+                      type="button"
+                      onClick={() => setStudioPlaybackRate(rate)}
+                      className={`px-2 py-1 rounded font-semibold cursor-pointer ${
+                        studioPlaybackRate === rate
+                          ? 'bg-amber-400 text-amber-950'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {rate}x
+                    </button>
+                  ))}
+                </div>
+                <a
+                  href={studioAudioUrl}
+                  download={`${(project.title || 'speech').toLowerCase().replace(/[^a-z0-9]+/g, '-')}-orpheus.wav`}
+                  className="px-2.5 py-1.5 rounded-lg bg-zinc-950 border border-zinc-800 hover:border-amber-400/40 text-xs text-zinc-200 flex items-center gap-1"
+                >
+                  <Download className="w-3.5 h-3.5 text-amber-400" />
+                  .WAV
+                </a>
+              </div>
+            )}
+
+            {supportsSpeechSynthesis && (
+              <button
+                type="button"
+                onClick={handleToggleBrowserTts}
+                disabled={!project.script.trim()}
+                title="Instant offline robot voice for rough pacing checks (not final audio). Use Orpheus Studio Audio for natural speech."
+                className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-40 ${
+                  isSpeakingBrowser
+                    ? 'bg-red-500/20 border-red-500/40 text-red-300'
+                    : 'bg-zinc-950 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:border-zinc-700'
+                }`}
               >
-                <Download className="w-3.5 h-3.5 text-amber-400" />
-                .WAV
-              </a>
-            </div>
-          )}
+                {isSpeakingBrowser ? (
+                  <Square className="w-3 h-3" />
+                ) : (
+                  <Volume2 className="w-3.5 h-3.5" />
+                )}
+                {isSpeakingBrowser ? 'Stop Draft Voice' : 'Browser Draft Voice (Robotic)'}
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
